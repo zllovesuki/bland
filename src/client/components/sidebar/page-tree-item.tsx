@@ -52,7 +52,6 @@ interface PageTreeItemProps {
   page: Page;
   depth: number;
   index: PageTreeIndex;
-  allPages: Page[];
   alwaysShowActions: boolean;
   activeAncestorIds: Set<string>;
   menuZIndex?: number;
@@ -78,7 +77,6 @@ export function PageTreeItem({
   page,
   depth,
   index,
-  allPages,
   alwaysShowActions,
   activeAncestorIds,
   menuZIndex,
@@ -133,23 +131,20 @@ export function PageTreeItem({
       if (!currentWorkspace || moving) return;
       setMoving(true);
       setMenuOpen(false);
-      const previousParentId = page.parent_id;
-      const previousPosition = page.position;
-      await replicaCommands.patchPage(currentWorkspace.id, page.id, {
-        parent_id: resolution.proposal.parentId,
-        position: resolution.proposal.position,
-      });
+      const { parentId, position } = resolution.proposal;
       try {
-        const updated = await api.pages.update(currentWorkspace.id, page.id, {
-          parent_id: resolution.proposal.parentId,
-          position: resolution.proposal.position,
-        });
-        await replicaCommands.upsertPage(currentWorkspace.id, updated);
+        if (typeof position === "number") {
+          await replicaCommands.patchPage(currentWorkspace.id, page.id, { parent_id: parentId, position });
+        }
+        const updated = await api.pages.update(currentWorkspace.id, page.id, { parent_id: parentId, position });
+        await replicaCommands.upsertPages(currentWorkspace.id, [updated.page, ...(updated.reordered ?? [])]);
       } catch (err) {
-        await replicaCommands.patchPage(currentWorkspace.id, page.id, {
-          parent_id: previousParentId,
-          position: previousPosition,
-        });
+        if (typeof position === "number") {
+          await replicaCommands.patchPage(currentWorkspace.id, page.id, {
+            parent_id: page.parent_id,
+            position: page.position,
+          });
+        }
         toast.error(toApiError(err).message || "Failed to move page");
         throw err;
       } finally {
@@ -233,10 +228,10 @@ export function PageTreeItem({
   const chevronLeft = getSidebarTreeChevronLeft(depth);
 
   const renderActionsMenu = () => {
-    const moveUp = resolveMoveUp(allPages, page, index);
-    const moveDown = resolveMoveDown(allPages, page, index);
-    const indent = resolveIndent(allPages, page, index);
-    const outdent = resolveOutdent(allPages, page, index);
+    const moveUp = resolveMoveUp(index, page);
+    const moveDown = resolveMoveDown(index, page);
+    const indent = resolveIndent(index, page);
+    const outdent = resolveOutdent(index, page);
     const moveTitle = rowAffordance.movePage.kind === "disabled" ? rowAffordance.movePage.reason : undefined;
     const moveDisabledReason = (result: MoveResult) =>
       rowAffordance.movePage.kind === "disabled"
@@ -429,7 +424,6 @@ export function PageTreeItem({
           <SidebarMoveDialog
             open
             page={page}
-            allPages={allPages}
             index={index}
             onClose={() => setMoveDialogOpen(false)}
             onConfirm={executeMove}
@@ -445,7 +439,6 @@ export function PageTreeItem({
               page={child}
               depth={depth + 1}
               index={index}
-              allPages={allPages}
               alwaysShowActions={alwaysShowActions}
               activeAncestorIds={activeAncestorIds}
               menuZIndex={menuZIndex}

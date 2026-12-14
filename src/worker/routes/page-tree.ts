@@ -42,7 +42,7 @@ pageTreeRouter.get("/workspaces/:wid/pages/:id/children", optionalAuth, rateLimi
     .select()
     .from(pages)
     .where(and(eq(pages.workspace_id, workspaceId), eq(pages.parent_id, pageId), isNull(pages.archived_at)))
-    .orderBy(asc(pages.position));
+    .orderBy(asc(pages.position), asc(pages.id));
 
   if (children.length === 0) {
     return c.json({ pages: [] });

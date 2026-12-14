@@ -252,10 +252,13 @@ export type CreatePageRequest = z.infer<typeof CreatePageRequest>;
 export const UpdatePageRequest = z.object({
   icon: z.string().max(50).nullable().optional(),
   cover_url: z.string().max(2048).nullable().optional(),
-  position: z.number().optional(),
+  // Use a zero-based insertion index when no numeric position fits between siblings.
+  position: z.union([z.number(), z.object({ index: z.int().nonnegative() })]).optional(),
   parent_id: z.string().max(26).nullable().optional(),
 });
 export type UpdatePageRequest = z.infer<typeof UpdatePageRequest>;
+
+export type UpdatePageResponse = { page: Page; reordered?: Page[] };
 
 export const PresignRequest = z.object({
   filename: z.string().min(1).max(255),

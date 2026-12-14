@@ -1,5 +1,5 @@
 import { DEFAULT_PAGE_TITLE, MAX_TREE_DEPTH } from "@/shared/constants";
-import type { Page } from "@/shared/types";
+import type { Page, UpdatePageRequest } from "@/shared/types";
 
 export type MoveKind = "reorder" | "indent" | "outdent" | "to_root" | "into_parent";
 export type MoveRelation = "before" | "inside" | "after" | "root-top" | "root-bottom";
@@ -9,8 +9,7 @@ export interface MoveProposal {
   kind: MoveKind;
   parentId: string | null;
   insertionIndex: number;
-  siblings: Page[];
-  position: number;
+  position: NonNullable<UpdatePageRequest["position"]>;
   previewLabel: string;
 }
 
@@ -38,10 +37,6 @@ function getPageLabel(page: Page): string {
   return page.title || DEFAULT_PAGE_TITLE;
 }
 
-export function buildPageMap(allPages: Page[]): Map<string, Page> {
-  return new Map(allPages.map((page) => [page.id, page]));
-}
-
 export function buildPageTreeIndex(allPages: Page[]): PageTreeIndex {
   const byId = new Map<string, Page>();
   const childrenByParent = new Map<string | null, Page[]>();
@@ -54,7 +49,10 @@ export function buildPageTreeIndex(allPages: Page[]): PageTreeIndex {
     if (arr) arr.push(page);
     else childrenByParent.set(page.parent_id, [page]);
   }
-  for (const arr of childrenByParent.values()) arr.sort((a, b) => a.position - b.position);
+  // Match the Worker's ordering when older siblings have equal positions.
+  for (const arr of childrenByParent.values()) {
+    arr.sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
   return { byId, childrenByParent, activePages };
 }
 
@@ -94,17 +92,15 @@ function siblingsFromIndex(index: PageTreeIndex, parentId: string | null, exclud
   return excludeId ? arr.filter((p) => p.id !== excludeId) : arr.slice();
 }
 
-export function getSortedSiblings(allPages: Page[], parentId: string | null, excludeId?: string): Page[] {
-  return allPages
-    .filter((page) => page.parent_id === parentId && page.id !== excludeId && !page.archived_at)
-    .sort((a, b) => a.position - b.position);
-}
-
-export function computePosition(siblings: Page[], index: number): number {
-  if (siblings.length === 0) return 1;
-  if (index <= 0) return siblings[0].position - 1;
-  if (index >= siblings.length) return siblings[siblings.length - 1].position + 1;
-  return (siblings[index - 1].position + siblings[index].position) / 2;
+function computePosition(siblings: Page[], index: number): MoveProposal["position"] {
+  const before = siblings[index - 1]?.position;
+  const after = siblings[index]?.position;
+  if (before === undefined && after === undefined) return 1;
+  const position = before === undefined ? after - 1 : after === undefined ? before + 1 : (before + after) / 2;
+  if ((before !== undefined && position <= before) || (after !== undefined && position >= after)) {
+    return { index };
+  }
+  return position;
 }
 
 export function getPagePathLabel(byId: Map<string, Page>, pageId: string): string {
@@ -183,19 +179,13 @@ function finalizeMoveProposal(args: {
       kind,
       parentId,
       insertionIndex,
-      siblings,
       position: computePosition(siblings, insertionIndex),
       previewLabel,
     },
   };
 }
 
-function resolveIndex(allPages: Page[], index?: PageTreeIndex): PageTreeIndex {
-  return index ?? buildPageTreeIndex(allPages);
-}
-
-export function resolveMoveUp(allPages: Page[], page: Page, providedIndex?: PageTreeIndex): MoveResult {
-  const index = resolveIndex(allPages, providedIndex);
+export function resolveMoveUp(index: PageTreeIndex, page: Page): MoveResult {
   const currentSiblings = siblingsFromIndex(index, page.parent_id);
   const currentIndex = currentSiblings.findIndex((candidate) => candidate.id === page.id);
   if (currentIndex <= 0) {
@@ -215,8 +205,7 @@ export function resolveMoveUp(allPages: Page[], page: Page, providedIndex?: Page
   });
 }
 
-export function resolveMoveDown(allPages: Page[], page: Page, providedIndex?: PageTreeIndex): MoveResult {
-  const index = resolveIndex(allPages, providedIndex);
+export function resolveMoveDown(index: PageTreeIndex, page: Page): MoveResult {
   const currentSiblings = siblingsFromIndex(index, page.parent_id);
   const currentIndex = currentSiblings.findIndex((candidate) => candidate.id === page.id);
   if (currentIndex === -1 || currentIndex >= currentSiblings.length - 1) {
@@ -236,8 +225,7 @@ export function resolveMoveDown(allPages: Page[], page: Page, providedIndex?: Pa
   });
 }
 
-export function resolveIndent(allPages: Page[], page: Page, providedIndex?: PageTreeIndex): MoveResult {
-  const index = resolveIndex(allPages, providedIndex);
+export function resolveIndent(index: PageTreeIndex, page: Page): MoveResult {
   const currentSiblings = siblingsFromIndex(index, page.parent_id);
   const currentIndex = currentSiblings.findIndex((candidate) => candidate.id === page.id);
   if (currentIndex <= 0) {
@@ -257,8 +245,7 @@ export function resolveIndent(allPages: Page[], page: Page, providedIndex?: Page
   });
 }
 
-export function resolveOutdent(allPages: Page[], page: Page, providedIndex?: PageTreeIndex): MoveResult {
-  const index = resolveIndex(allPages, providedIndex);
+export function resolveOutdent(index: PageTreeIndex, page: Page): MoveResult {
   if (!page.parent_id) {
     return { ok: false, reason: "boundary", message: "Already at the top level" };
   }
@@ -286,14 +273,12 @@ export function resolveOutdent(allPages: Page[], page: Page, providedIndex?: Pag
 }
 
 export function resolveMoveRelative(args: {
-  allPages: Page[];
+  index: PageTreeIndex;
   page: Page;
   targetPage: Page;
   relation: "before" | "inside" | "after";
-  index?: PageTreeIndex;
 }): MoveResult {
-  const { allPages, page, targetPage, relation } = args;
-  const index = resolveIndex(allPages, args.index);
+  const { index, page, targetPage, relation } = args;
 
   if (relation === "inside") {
     const siblings = siblingsFromIndex(index, targetPage.id, page.id);
@@ -328,13 +313,7 @@ export function resolveMoveRelative(args: {
   });
 }
 
-export function resolveMoveToRoot(
-  allPages: Page[],
-  page: Page,
-  placement: "top" | "bottom",
-  providedIndex?: PageTreeIndex,
-): MoveResult {
-  const index = resolveIndex(allPages, providedIndex);
+export function resolveMoveToRoot(index: PageTreeIndex, page: Page, placement: "top" | "bottom"): MoveResult {
   const siblings = siblingsFromIndex(index, null, page.id);
   return finalizeMoveProposal({
     index,

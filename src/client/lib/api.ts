@@ -9,6 +9,8 @@ import type {
   Page,
   PageKind,
   GetPageResponse,
+  UpdatePageRequest,
+  UpdatePageResponse,
   WorkspaceMember,
   ApiError,
   InvitePreview,
@@ -234,17 +236,11 @@ export const api = {
       });
       return res.page;
     },
-    update: async (
-      workspaceId: string,
-      pageId: string,
-      data: Partial<{ icon: string | null; parent_id: string | null; position: number; cover_url: string | null }>,
-    ) => {
-      const res = await apiFetch<{ page: Page }>(`/workspaces/${workspaceId}/pages/${pageId}`, {
+    update: (workspaceId: string, pageId: string, data: UpdatePageRequest) =>
+      apiFetch<UpdatePageResponse>(`/workspaces/${workspaceId}/pages/${pageId}`, {
         method: "PATCH",
         body: JSON.stringify(data),
-      });
-      return res.page;
-    },
+      }),
     delete: (workspaceId: string, pageId: string) =>
       apiFetch<{ ok: boolean; archived_page_ids: string[] }>(`/workspaces/${workspaceId}/pages/${pageId}`, {
         method: "DELETE",

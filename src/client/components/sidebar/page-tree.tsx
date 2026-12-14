@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useParams } from "@tanstack/react-router";
 import { useWorkspacePages, useWorkspaceRole } from "@/client/components/workspace/use-workspace-view";
 import { useOnline } from "@/client/hooks/use-online";
-import { buildPageTreeIndex } from "@/client/lib/page-tree-model";
+import { buildPageTreeIndex, getAncestorIds } from "@/client/lib/page-tree-model";
 import { PageTreeItem } from "./page-tree-item";
 
 interface PageTreeProps {
@@ -19,22 +19,10 @@ export function PageTree({ alwaysShowActions = false, menuZIndex }: PageTreeProp
   const workspaceRole = useWorkspaceRole() ?? "none";
 
   const index = useMemo(() => buildPageTreeIndex(pages), [pages]);
-  const activePages = index.activePages;
-
-  const activeAncestorIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (!params.pageId) return ids;
-    let cur = index.byId.get(params.pageId);
-    while (cur?.parent_id) {
-      ids.add(cur.parent_id);
-      cur = index.byId.get(cur.parent_id);
-    }
-    return ids;
-  }, [params.pageId, index]);
-
+  const activeAncestorIds = useMemo(() => getAncestorIds(index.byId, params.pageId ?? null), [index, params.pageId]);
   const rootPages = index.childrenByParent.get(null) ?? EMPTY_CHILDREN;
 
-  if (activePages.length === 0) {
+  if (index.activePages.length === 0) {
     return <div className="px-3 py-4 text-center text-xs text-zinc-400">No pages yet</div>;
   }
 
@@ -50,7 +38,6 @@ export function PageTree({ alwaysShowActions = false, menuZIndex }: PageTreeProp
             page={page}
             depth={0}
             index={index}
-            allPages={activePages}
             alwaysShowActions={alwaysShowActions}
             activeAncestorIds={activeAncestorIds}
             menuZIndex={menuZIndex}

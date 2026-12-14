@@ -87,6 +87,32 @@ test.describe("sidebar move actions", () => {
       .toEqual([a.id, c.id, b.id]);
   });
 
+  test("moves between tied positions left by an archive and restore", async ({
+    authenticatedPage: { page, accessToken },
+    e2eWorkspace: { workspaceId, workspaceSlug },
+  }) => {
+    const a = await createPage(page, accessToken, workspaceId, "Root A");
+    const b = await createPage(page, accessToken, workspaceId, "Root B");
+    const c = await createPage(page, accessToken, workspaceId, "Root C");
+    const headers = authHeaders(accessToken);
+    const pages = `/api/v1/workspaces/${workspaceId}/pages`;
+    expect((await page.request.delete(`${pages}/${c.id}`, { headers })).ok()).toBe(true);
+    // Moving A below B while C is archived puts A at C's old position.
+    expect((await page.request.patch(`${pages}/${a.id}`, { headers, data: { position: b.position + 1 } })).ok()).toBe(
+      true,
+    );
+    expect((await page.request.post(`${pages}/${c.id}/restore`, { headers })).ok()).toBe(true);
+
+    await page.goto(`/${workspaceSlug}`);
+    const roots = page.locator('[data-page-row][data-depth="0"]');
+    await expect(roots).toHaveText(["Root B", "Root A", "Root C"]);
+    await openRowMenu(page, b.id);
+    await clickMenuItem(page, "Move down");
+    await expect(roots).toHaveText(["Root A", "Root B", "Root C"]);
+    await page.reload();
+    await expect(roots).toHaveText(["Root A", "Root B", "Root C"]);
+  });
+
   test("indents a page into the previous sibling", async ({ authenticatedPage: { page, accessToken } }) => {
     const workspace = await createTestWorkspace(page, accessToken, "Move Actions");
     const parent = await createPage(page, accessToken, workspace.workspaceId, "Parent");
@@ -154,6 +180,7 @@ test.describe("sidebar move actions", () => {
   test("moves a page into another branch with Move…", async ({ authenticatedPage: { page, accessToken } }) => {
     const workspace = await createTestWorkspace(page, accessToken, "Move Actions");
     const alpha = await createPage(page, accessToken, workspace.workspaceId, "Alpha");
+    const target = await createPage(page, accessToken, workspace.workspaceId, "Nested target", alpha.id);
     const beta = await createPage(page, accessToken, workspace.workspaceId, "Beta");
 
     await page.goto(`/${workspace.workspaceSlug}`);
@@ -165,7 +192,8 @@ test.describe("sidebar move actions", () => {
 
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    await dialog.getByRole("button").filter({ hasText: "Alpha" }).first().click();
+    await dialog.getByRole("textbox", { name: "Find a page to move near" }).fill("Nested");
+    await dialog.getByRole("button").filter({ hasText: "Nested target" }).click();
     await dialog.getByRole("button", { name: "Inside", exact: true }).click();
     await dialog.getByRole("button", { name: "Move", exact: true }).click();
 
@@ -177,6 +205,6 @@ test.describe("sidebar move actions", () => {
         },
         { timeout: 15_000 },
       )
-      .toBe(alpha.id);
+      .toBe(target.id);
   });
 });

@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { eq, and, isNull, asc } from "drizzle-orm";
+import { eq, and, isNull, asc, sql } from "drizzle-orm";
 import { ulid } from "ulid";
 
 import type { AppContext } from "@/worker/app-context";
@@ -27,12 +27,13 @@ import {
   getPageAncestorChain,
   getPageAncestorDepthFromChain,
   getPageSubtreeRows,
+  renumberPageSiblings,
   restorePageSubtree,
   validatePageMove,
   type PageSubtreeRow,
 } from "@/worker/lib/page-tree";
 import type { TasksQueueMessage } from "@/worker/queues/messages";
-import { CreatePageRequest, UpdatePageRequest, type Page } from "@/shared/types";
+import { CreatePageRequest, UpdatePageRequest, type UpdatePageResponse, type Page } from "@/shared/types";
 import { isGradientPreset, parseUploadCoverUrl } from "@/shared/page-cover";
 
 const log = createLogger("pages");
@@ -71,39 +72,26 @@ pagesRouter.post("/workspaces/:wid/pages", requireAuth, rateLimit("RL_API"), asy
     }
   }
 
-  // Determine position: use provided or compute next
-  let pagePosition = position ?? 0;
-  if (position === undefined) {
-    // Get the max position among siblings
-    const siblings = await db
-      .select({ position: pages.position })
-      .from(pages)
-      .where(
-        and(
-          eq(pages.workspace_id, workspaceId),
-          parent_id ? eq(pages.parent_id, parent_id) : isNull(pages.parent_id),
-          isNull(pages.archived_at),
-        ),
-      )
-      .orderBy(asc(pages.position));
-
-    if (siblings.length > 0) {
-      pagePosition = siblings[siblings.length - 1].position + 1;
-    }
-  }
-
   const pageId = ulid();
-
-  await db.insert(pages).values({
-    id: pageId,
-    workspace_id: workspaceId,
-    parent_id: parent_id ?? null,
-    kind,
-    title: title ?? DEFAULT_PAGE_TITLE,
-    icon: icon ?? null,
-    position: pagePosition,
-    created_by: user.id,
-  });
+  // Append atomically and leave archived siblings their positions for restore.
+  const [page] = await db
+    .insert(pages)
+    .values({
+      id: pageId,
+      workspace_id: workspaceId,
+      parent_id: parent_id ?? null,
+      kind,
+      title: title ?? DEFAULT_PAGE_TITLE,
+      icon: icon ?? null,
+      position:
+        position ??
+        sql`(
+      SELECT COALESCE(MAX(position) + 1, 0) FROM pages
+      WHERE workspace_id = ${workspaceId} AND parent_id IS ${parent_id ?? null}
+    )`,
+      created_by: user.id,
+    })
+    .returning();
 
   log.info("page_created", { pageId, workspaceId, kind, parentId: parent_id ?? null, userId: user.id });
 
@@ -116,28 +104,7 @@ pagesRouter.post("/workspaces/:wid/pages", requireAuth, rateLimit("RL_API"), asy
     // Non-critical: FTS and Sites JSON are derived projections.
   }
 
-  const now = new Date().toISOString();
-
-  return c.json(
-    {
-      page: {
-        id: pageId,
-        workspace_id: workspaceId,
-        parent_id: parent_id ?? null,
-        kind,
-        title: title ?? DEFAULT_PAGE_TITLE,
-        icon: icon ?? null,
-        cover_url: null,
-        position: pagePosition,
-        created_by: user.id,
-        created_at: now,
-        updated_at: now,
-        archived_at: null,
-        archive_root_id: null,
-      },
-    },
-    201,
-  );
+  return c.json({ page }, 201);
 });
 
 // GET /workspaces/:wid/pages - List all workspace pages (sidebar tree)
@@ -152,7 +119,7 @@ pagesRouter.get("/workspaces/:wid/pages", requireAuth, rateLimit("RL_API"), asyn
     .select()
     .from(pages)
     .where(and(eq(pages.workspace_id, workspaceId), isNull(pages.archived_at)))
-    .orderBy(asc(pages.position));
+    .orderBy(asc(pages.position), asc(pages.id));
 
   // Guests and non-members only see pages they have share access to (spec §20.2)
   if (!isWorkspaceWriterRole(membership?.role ?? "none")) {
@@ -338,14 +305,27 @@ pagesRouter.patch("/workspaces/:wid/pages/:id", requireAuth, rateLimit("RL_API")
     }
     updateValues.cover_url = updates.cover_url;
   }
-  if (updates.position !== undefined) updateValues.position = updates.position;
+  if (updates.position !== undefined) {
+    updateValues.position = typeof updates.position === "number" ? updates.position : updates.position.index + 0.5;
+  }
   if (updates.parent_id !== undefined) updateValues.parent_id = updates.parent_id;
 
   if (updates.parent_id !== undefined && updates.parent_id !== existing.parent_id) {
     log.info("page_moved", { pageId, workspaceId, from: existing.parent_id, to: updates.parent_id });
   }
 
-  await db.update(pages).set(updateValues).where(eq(pages.id, pageId));
+  const update = db.update(pages).set(updateValues).where(eq(pages.id, pageId)).returning();
+  let updated: Page | undefined;
+  let reordered: Page[] | undefined;
+  if (typeof updates.position === "object") {
+    const parentId = updates.parent_id === undefined ? existing.parent_id : updates.parent_id;
+    [reordered, [updated]] = await db.batch([renumberPageSiblings(db, workspaceId, parentId, pageId), update]);
+  } else {
+    updated = await update.get();
+  }
+  if (!updated) {
+    return c.json({ error: "not_found", message: "Page not found" }, 404);
+  }
   if (
     updates.icon !== undefined ||
     updates.cover_url !== undefined ||
@@ -358,13 +338,7 @@ pagesRouter.patch("/workspaces/:wid/pages/:id", requireAuth, rateLimit("RL_API")
   }
   log.debug("page_updated", { pageId, workspaceId, fields: Object.keys(updateValues) });
 
-  const updated = await db.select().from(pages).where(eq(pages.id, pageId)).get();
-
-  if (!updated) {
-    return c.json({ error: "not_found", message: "Page not found" }, 404);
-  }
-
-  return c.json({ page: updated });
+  return c.json({ page: updated, reordered } satisfies UpdatePageResponse);
 });
 
 // POST /workspaces/:wid/pages/:id/restore - Restore an archived page operation

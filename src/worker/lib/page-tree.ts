@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { MAX_TREE_DEPTH } from "@/shared/constants";
 import type { ArchivedPage } from "@/shared/types";
 import type { Db } from "@/worker/db/d1/client";
+import { pages } from "@/worker/db/d1/schema";
 
 export type PageAncestorRow = {
   id: string;
@@ -253,6 +254,24 @@ export async function getArchivedAncestorRows(
     WHERE archived_at IS NOT NULL
     ORDER BY depth ASC
   `);
+}
+
+// Only used when two positions tie or have no representable midpoint. Number
+// the other siblings from 1 so index + 0.5 fits in the requested gap.
+export function renumberPageSiblings(db: Db, workspaceId: string, parentId: string | null, movingId: string) {
+  return db
+    .update(pages)
+    .set({ position: sql`sibling_rank` })
+    .from(
+      sql`(
+      SELECT id AS sibling_id, ROW_NUMBER() OVER (ORDER BY position, id) AS sibling_rank
+      FROM pages
+      WHERE workspace_id = ${workspaceId} AND parent_id IS ${parentId}
+        AND archived_at IS NULL AND id <> ${movingId}
+    ) AS ranked`,
+    )
+    .where(sql`${pages.id} = sibling_id AND ${pages.position} <> sibling_rank`)
+    .returning();
 }
 
 export async function validatePageMove(
