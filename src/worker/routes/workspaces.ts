@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { eq, and, exists } from "drizzle-orm";
+import { eq, and, count, exists, inArray } from "drizzle-orm";
 import { ulid } from "ulid";
 
 import type { AppContext } from "@/worker/app-context";
@@ -160,9 +160,6 @@ workspacesRouter.delete("/workspaces/:id", requireAuth, rateLimit("RL_API"), asy
     return c.json({ error: "forbidden", message: "Only the workspace owner can delete it" }, 403);
   }
 
-  const workspacePages = await db.select({ id: pages.id }).from(pages).where(eq(pages.workspace_id, workspaceId));
-  const pageIds = workspacePages.map((p) => p.id);
-
   // Clear search index from WorkspaceIndexer DO before D1 cleanup
   try {
     const indexer = c.env.WorkspaceIndexer.getByName(workspaceId);
@@ -171,20 +168,21 @@ workspacesRouter.delete("/workspaces/:id", requireAuth, rateLimit("RL_API"), asy
     log.error("workspace_indexer_clear_failed", { workspaceId, error: e instanceof Error ? e.message : String(e) });
   }
 
-  const batchOps = [
+  const inWorkspace = eq(pages.workspace_id, workspaceId);
+  const [[{ pageCount }]] = await db.batch([
+    db.select({ pageCount: count() }).from(pages).where(inWorkspace),
     db.delete(uploads).where(eq(uploads.workspace_id, workspaceId)),
-    ...pageIds.flatMap((pid) => [db.delete(pageShares).where(eq(pageShares.page_id, pid))]),
+    db
+      .delete(pageShares)
+      .where(inArray(pageShares.page_id, db.select({ id: pages.id }).from(pages).where(inWorkspace))),
     db.delete(publishedPages).where(eq(publishedPages.workspace_id, workspaceId)),
     db.delete(workspaceSites).where(eq(workspaceSites.workspace_id, workspaceId)),
-    db.delete(pages).where(eq(pages.workspace_id, workspaceId)),
+    db.delete(pages).where(inWorkspace),
     db.delete(memberships).where(eq(memberships.workspace_id, workspaceId)),
     db.delete(invites).where(eq(invites.workspace_id, workspaceId)),
     db.delete(workspaces).where(eq(workspaces.id, workspaceId)),
-  ];
-
-  // db.batch() requires a non-empty tuple type; cast needed for dynamically-built arrays
-  await db.batch(batchOps as [(typeof batchOps)[number], ...(typeof batchOps)[number][]]);
-  log.info("workspace_deleted", { workspaceId, userId: user.id, pageCount: pageIds.length });
+  ]);
+  log.info("workspace_deleted", { workspaceId, userId: user.id, pageCount });
 
   try {
     await c.env.TASKS_QUEUE.send({ type: "workspace-sites-cleanup", workspaceId });

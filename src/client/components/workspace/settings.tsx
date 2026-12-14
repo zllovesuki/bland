@@ -577,7 +577,7 @@ function DangerSection({ workspace }: { workspace: Workspace }) {
     if (deleting) return;
     const ok = await confirm({
       title: "Delete workspace",
-      message: `"${workspace.name}" and all its pages will be permanently deleted. This cannot be undone.`,
+      message: `Everyone will lose access to "${workspace.name}" and its pages. This can’t be undone.`,
       confirmLabel: "Delete",
       variant: "danger",
     });
@@ -600,7 +600,7 @@ function DangerSection({ workspace }: { workspace: Workspace }) {
         <div className="flex items-center justify-between">
           <div>
             <p className="text-sm font-medium text-zinc-200">Delete this workspace</p>
-            <p className="text-xs text-zinc-400">All pages and data will be permanently removed.</p>
+            <p className="text-xs text-zinc-400">Everyone will lose access to this workspace and its pages.</p>
           </div>
           <Button
             variant="danger"
