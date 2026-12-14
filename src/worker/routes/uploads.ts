@@ -10,14 +10,14 @@ import { uploads, pageShares } from "@/worker/db/d1/schema";
 import { optionalAuth } from "@/worker/middleware/auth";
 import { rateLimit } from "@/worker/middleware/rate-limit";
 import { checkMembership } from "@/worker/lib/membership";
-import { canEdit, canAccessPage } from "@/worker/lib/permissions";
+import { canAccessPage } from "@/worker/lib/permissions";
 import { getPage } from "@/worker/lib/page-access";
 import { REFRESH_COOKIE, getJwtSecret } from "@/worker/lib/auth";
 import { parseBody } from "@/worker/lib/validate";
 import { createLogger } from "@/worker/lib/logger";
 import { JWT_ALGORITHM } from "@/worker/lib/constants";
 import { PresignRequest } from "@/shared/types";
-import { getPageEditEntitlements } from "@/shared/entitlements";
+import { getPageEditEntitlements, isWorkspaceWriterRole } from "@/shared/entitlements";
 
 const log = createLogger("uploads");
 
@@ -59,7 +59,7 @@ uploadsRouter.post("/workspaces/:wid/uploads/presign", optionalAuth, rateLimit("
     uploadedBy = share.created_by;
   } else if (user) {
     const membership = await checkMembership(db, user.id, workspaceId);
-    if (membership && canEdit(membership.role)) {
+    if (isWorkspaceWriterRole(membership?.role ?? "none")) {
       uploadedBy = user.id;
     } else if (data.page_id) {
       const hasEdit = await canAccessPage(db, { type: "user", userId: user.id }, data.page_id, workspaceId, "edit");
@@ -142,7 +142,7 @@ uploadServingRouter.put("/:id/data", optionalAuth, rateLimit("RL_API"), async (c
     }
     if (upload.uploaded_by === user.id) {
       const membership = await checkMembership(db, user.id, upload.workspace_id);
-      if (membership && canEdit(membership.role)) {
+      if (isWorkspaceWriterRole(membership?.role ?? "none")) {
         putAuthorized = true;
       } else if (upload.page_id) {
         putAuthorized =

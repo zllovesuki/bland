@@ -7,13 +7,7 @@ import { pages } from "@/worker/db/d1/schema";
 import { requireAuth, optionalAuth } from "@/worker/middleware/auth";
 import { rateLimit } from "@/worker/middleware/rate-limit";
 import { checkMembership, requireMembership } from "@/worker/lib/membership";
-import {
-  canEdit,
-  canAccessPage,
-  canAccessPages,
-  resolvePageAccessLevels,
-  resolvePrincipal,
-} from "@/worker/lib/permissions";
+import { canAccessPage, canAccessPages, resolvePageAccessLevels, resolvePrincipal } from "@/worker/lib/permissions";
 import { parseBody } from "@/worker/lib/validate";
 import { createLogger } from "@/worker/lib/logger";
 import { bumpPublicSiteRevision } from "@/worker/lib/site-invalidation";
@@ -22,8 +16,8 @@ import { MAX_TREE_DEPTH } from "@/shared/constants";
 import {
   getPageEditEntitlements,
   getPageStructureEntitlements,
-  type PageAccessLevel,
-  type ResolvedWorkspaceRole,
+  isWorkspaceAdminOrOwnerRole,
+  isWorkspaceWriterRole,
 } from "@/shared/entitlements";
 import { getPage } from "@/worker/lib/page-access";
 import {
@@ -161,7 +155,7 @@ pagesRouter.get("/workspaces/:wid/pages", requireAuth, rateLimit("RL_API"), asyn
     .orderBy(asc(pages.position));
 
   // Guests and non-members only see pages they have share access to (spec §20.2)
-  if (!membership || membership.role === "guest") {
+  if (!isWorkspaceWriterRole(membership?.role ?? "none")) {
     const principal = { type: "user" as const, userId: user.id };
     const accessByPage = await canAccessPages(
       db,
@@ -191,7 +185,7 @@ pagesRouter.get("/workspaces/:wid/pages/archived", requireAuth, rateLimit("RL_AP
   const membership = await requireMembership(c, db, user.id, workspaceId, true);
   if (membership instanceof Response) return membership;
 
-  const canListAllArchivedPages = membership.role === "owner" || membership.role === "admin";
+  const canListAllArchivedPages = isWorkspaceAdminOrOwnerRole(membership.role);
   const archivedPages = await getArchivedPageRootRows(
     db,
     workspaceId,
@@ -285,33 +279,22 @@ pagesRouter.patch("/workspaces/:wid/pages/:id", requireAuth, rateLimit("RL_API")
   }
 
   const membership = await checkMembership(db, user.id, workspaceId);
-  const workspaceRole: ResolvedWorkspaceRole = membership?.role ?? "none";
-  let pageAccess: PageAccessLevel;
+  const workspaceRole = membership?.role ?? "none";
+  const hasEdit =
+    isWorkspaceWriterRole(workspaceRole) ||
+    (await canAccessPage(db, { type: "user", userId: user.id }, pageId, workspaceId, "edit"));
 
-  if (membership && canEdit(membership.role)) {
-    pageAccess = "edit";
-  } else {
-    const hasEdit = await canAccessPage(db, { type: "user", userId: user.id }, pageId, workspaceId, "edit");
-    if (!hasEdit) {
-      return c.json({ error: "forbidden", message: "You do not have edit access to this page" }, 403);
-    }
-    pageAccess = "edit";
-  }
-
-  const data = await parseBody(c, UpdatePageRequest);
-  if (data instanceof Response) return data;
-  const editEntitlements = getPageEditEntitlements("canonical", pageAccess);
-  const structureEntitlements = getPageStructureEntitlements(workspaceRole, existing.created_by === user.id);
-
-  if (!editEntitlements.editPageMetadata) {
+  if (!getPageEditEntitlements("canonical", hasEdit ? "edit" : "none").editPageMetadata) {
     return c.json({ error: "forbidden", message: "You do not have edit access to this page" }, 403);
   }
 
-  if ((data.parent_id !== undefined || data.position !== undefined) && !structureEntitlements.movePage) {
+  const updates = await parseBody(c, UpdatePageRequest);
+  if (updates instanceof Response) return updates;
+  const structureEntitlements = getPageStructureEntitlements(workspaceRole, existing.created_by === user.id);
+
+  if ((updates.parent_id !== undefined || updates.position !== undefined) && !structureEntitlements.movePage) {
     return c.json({ error: "forbidden", message: "Shared users cannot move pages" }, 403);
   }
-
-  const updates = data;
 
   // Handle parent_id change (move operation)
   if (updates.parent_id !== undefined && updates.parent_id !== existing.parent_id) {

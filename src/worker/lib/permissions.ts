@@ -1,26 +1,9 @@
 import { sql, type SQL } from "drizzle-orm";
 import { checkMembership } from "@/worker/lib/membership";
 import { MAX_TREE_DEPTH } from "@/shared/constants";
-import type { Db } from "@/worker/db/d1/client";
+import { isWorkspaceWriterRole } from "@/shared/entitlements";
+import { pageIdBatches, type Db } from "@/worker/db/d1/client";
 import type { WorkspaceRole } from "@/shared/types";
-
-export function canEdit(role: string): boolean {
-  return role === "owner" || role === "admin" || role === "member";
-}
-
-export function isAdminOrOwner(role: string): boolean {
-  return role === "owner" || role === "admin";
-}
-
-/**
- * Writer-role predicate for the role axis. Owner/admin/member are writers;
- * guest and non-members (null) are not. Used by `toResolvedViewerContext`,
- * the WS `member_edit` tag, and anywhere the writer/full-member fast path
- * needs to be separated from the membership-presence question.
- */
-export function isWriterRole(role: WorkspaceRole | null): boolean {
-  return role === "owner" || role === "admin" || role === "member";
-}
 
 export type ShareAction = "view" | "edit";
 export type AccessLevel = "none" | "view" | "edit";
@@ -42,8 +25,8 @@ export type Principal = { type: "user"; userId: string } | { type: "link"; token
  * principal. Two axes live here:
  *   - membership: `workspaceRole !== null` iff the caller holds a memberships
  *     row on the canonical surface. Drives `access_mode`.
- *   - writer: `isWriterRole(workspaceRole)` iff the caller can edit via their
- *     role. Drives the WS `member_edit` tag and the writer fast-path shortcut.
+ *   - writer: `isWorkspaceWriterRole(workspaceRole ?? "none")` drives the WS
+ *     `member_edit` tag and the writer fast path.
  * On the shared surface `workspaceRole` is always null — `/s/:token` and
  * `?share=` requests are link-scoped end to end, even for workspace members.
  */
@@ -76,7 +59,7 @@ export async function resolvePrincipal(
 
   if (user) {
     const membership = await checkMembership(db, user.id, workspaceId);
-    if (membership && membership.role !== "guest") {
+    if (membership && isWorkspaceWriterRole(membership.role)) {
       // Writer role (owner/admin/member) on canonical surface — user principal
       // flows through the writer fast-path in `resolvePageAccessLevels`.
       return { principal: { type: "user", userId: user.id }, workspaceRole: membership.role };
@@ -153,17 +136,18 @@ export async function resolvePageAccessLevels(
     // If page-level denies or weaker workspace roles are added later, update this
     // short-circuit together with the access-rank comparison helpers below.
     const membership = await checkMembership(db, principal.userId, workspaceId);
-    if (membership && canEdit(membership.role)) {
+    if (isWorkspaceWriterRole(membership?.role ?? "none")) {
       return new Map(uniquePageIds.map((pageId) => [pageId, FULL_WORKSPACE_ACCESS_LEVEL]));
     }
   }
 
-  const resolved = await db.all<{ page_id: string; access_rank: number }>(
-    buildBatchPageAccessQuery(uniquePageIds, principal, workspaceId),
-  );
-
-  for (const row of resolved) {
-    levels.set(row.page_id, rankToAccessLevel(row.access_rank));
+  for (const batch of pageIdBatches(uniquePageIds)) {
+    const resolved = await db.all<{ page_id: string; access_rank: number }>(
+      buildBatchPageAccessQuery(batch, principal, workspaceId),
+    );
+    for (const row of resolved) {
+      levels.set(row.page_id, rankToAccessLevel(row.access_rank));
+    }
   }
 
   return levels;

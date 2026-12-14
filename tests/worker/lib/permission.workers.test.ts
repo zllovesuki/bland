@@ -242,6 +242,35 @@ describe("worker permissions (real D1)", () => {
       );
     });
 
+    it("keeps guest grants and nearest-share overrides across large page lists", async () => {
+      const owner = await seedUser();
+      const guest = await seedUser();
+      const ws = await seedWorkspace({ owner_id: owner.id });
+      await seedMembership({ user_id: guest.id, workspace_id: ws.id, role: "guest" });
+      const parent = await seedPage({ workspace_id: ws.id, created_by: owner.id });
+      await seedPageShare({
+        page_id: parent.id,
+        created_by: owner.id,
+        grantee_type: "user",
+        grantee_id: guest.id,
+        permission: "edit",
+      });
+      const ids = Array.from({ length: 105 }, (_, i) => `child-${i}`);
+      for (const id of ids) {
+        await seedPage({ id, workspace_id: ws.id, created_by: owner.id, parent_id: parent.id });
+      }
+      await seedPageShare({
+        page_id: "child-100",
+        created_by: owner.id,
+        grantee_type: "link",
+        link_token: "other-link",
+        permission: "view",
+      });
+
+      const levels = await resolvePageAccessLevels(getDb(), { type: "user", userId: guest.id }, ids, ws.id);
+      expect(levels).toEqual(new Map(ids.map((id) => [id, id === "child-100" ? "none" : "edit"])));
+    });
+
     it("converts resolved levels into booleans for batch view and edit checks", async () => {
       const owner = await seedUser();
       const outsider = await seedUser();

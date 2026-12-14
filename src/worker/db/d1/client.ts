@@ -6,6 +6,14 @@ export type D1SessionInput = D1SessionConstraint | string;
 export type D1Client = D1Database | D1DatabaseSession;
 export type Db = DrizzleD1Database<typeof schema> & { $client: D1Client };
 
+// D1 allows 100 bound parameters per statement. The access query needs nine beyond the page IDs.
+export function* pageIdBatches(pageIds: readonly string[]): Generator<string[]> {
+  const size = 90;
+  for (let offset = 0; offset < pageIds.length; offset += size) {
+    yield pageIds.slice(offset, offset + size);
+  }
+}
+
 export function createDb(d1: D1Client): Db {
   return drizzle(d1 as D1Database, { schema }) as Db;
 }

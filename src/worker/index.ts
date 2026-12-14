@@ -5,7 +5,8 @@ import { createSessionDb } from "@/worker/db/d1/client";
 import { pages, users } from "@/worker/db/d1/schema";
 import { handleHttpRequest } from "@/worker/lib/http-entry";
 import { sitesApp } from "@/worker/sites/router";
-import { isWriterRole, resolvePageAccessLevels, resolvePrincipal } from "@/worker/lib/permissions";
+import { resolvePageAccessLevels, resolvePrincipal } from "@/worker/lib/permissions";
+import { isWorkspaceWriterRole } from "@/shared/entitlements";
 import { verifyAccessToken } from "@/worker/lib/auth";
 import { createLogger, errorContext, setLevel } from "@/worker/lib/logger";
 import { isAllowedOrigin } from "@/worker/lib/origins";
@@ -109,7 +110,7 @@ async function handlePartyRequest(request: Request, env: Cloudflare.Env) {
       if (readOnly) {
         url.searchParams.set("readOnly", "1");
       }
-      if (surface === "canonical" && !readOnly && isWriterRole(resolved.workspaceRole)) {
+      if (surface === "canonical" && !readOnly && isWorkspaceWriterRole(resolved.workspaceRole ?? "none")) {
         url.searchParams.set("authType", "member_edit");
       }
       return new Request(url.toString(), req);

@@ -142,10 +142,6 @@ sharesRouter.post("/pages/:id/share", requireAuth, rateLimit("RL_API"), async (c
   const membership = await requireMembership(c, db, user.id, page.workspace_id, true);
   if (membership instanceof Response) return membership;
 
-  if (membership.role === "guest") {
-    return c.json({ error: "forbidden", message: "Guests cannot manage shares" }, 403);
-  }
-
   const data = await parseBody(c, CreateShareRequest);
   if (data instanceof Response) return data;
 
@@ -353,10 +349,6 @@ sharesRouter.delete("/pages/:id/share/:shareId", requireAuth, rateLimit("RL_API"
 
   const membership = await requireMembership(c, db, user.id, page.workspace_id, true);
   if (membership instanceof Response) return membership;
-
-  if (membership.role === "guest") {
-    return c.json({ error: "forbidden", message: "Guests cannot manage shares" }, 403);
-  }
 
   const share = await db
     .select()

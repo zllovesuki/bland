@@ -61,25 +61,41 @@ describe("POST /workspaces/:wid/page-mentions/resolve", () => {
     expect(body.mentions[0].accessible).toBe(true);
   });
 
-  it("keeps full-member access when a member request also carries ?share=", async () => {
+  it("resolves all 100 mentions in order and honors link restrictions even for a signed-in owner", async () => {
     const owner = await seedUser();
-    const member = await seedUser();
     const ws = await seedWorkspace({ owner_id: owner.id });
-    await seedMembership({ user_id: member.id, workspace_id: ws.id, role: "member" });
-    const page = await seedPage({ workspace_id: ws.id, created_by: owner.id, title: "Alpha" });
+    const parent = await seedPage({ workspace_id: ws.id, created_by: owner.id });
     await seedPageShare({
-      page_id: page.id,
+      page_id: parent.id,
       created_by: owner.id,
       grantee_type: "link",
-      grantee_id: null,
       link_token: "tok-combo",
       permission: "view",
     });
+    const ids = Array.from({ length: 100 }, (_, i) => `p-${i}`);
+    for (const id of ids) {
+      await seedPage({
+        id,
+        workspace_id: ws.id,
+        created_by: owner.id,
+        parent_id: id === "p-95" ? null : parent.id,
+        title: `Title ${id}`,
+        icon: "A",
+      });
+    }
 
-    const res = await postResolve(ws.id, { page_ids: [page.id] }, { userId: member.id, shareToken: "tok-combo" });
-    expect(res.status).toBe(200);
-    const body = ResolvePageMentionsResponse.parse(await res.json());
-    expect(body.mentions[0].accessible).toBe(true);
+    const expected = ids.map((page_id) => ({ page_id, accessible: true, title: `Title ${page_id}`, icon: "A" }));
+    const canonical = await postResolve(ws.id, { page_ids: ids }, { userId: owner.id });
+    expect(canonical.status).toBe(200);
+    expect(ResolvePageMentionsResponse.parse(await canonical.json()).mentions).toEqual(expected);
+
+    const shared = await postResolve(ws.id, { page_ids: ids }, { userId: owner.id, shareToken: "tok-combo" });
+    expect(shared.status).toBe(200);
+    expect(ResolvePageMentionsResponse.parse(await shared.json()).mentions).toEqual(
+      expected.map((item) =>
+        item.page_id === "p-95" ? { page_id: item.page_id, accessible: false, title: null, icon: null } : item,
+      ),
+    );
   });
 
   it("resolves canonical user-grantee shared access without a share token", async () => {

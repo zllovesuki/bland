@@ -18,6 +18,34 @@ type ShareResolveResponse = {
   };
 };
 
+describe("guest share management", () => {
+  it("denies creation and revocation even when the guest has an edit grant", async () => {
+    await resetD1Tables();
+    const owner = await seedUser();
+    const guest = await seedUser();
+    const workspace = await seedWorkspace({ owner_id: owner.id });
+    await seedMembership({ user_id: guest.id, workspace_id: workspace.id, role: "guest" });
+    const page = await seedPage({ workspace_id: workspace.id, created_by: owner.id });
+    const grant = await seedPageShare({
+      page_id: page.id,
+      created_by: owner.id,
+      grantee_type: "user",
+      grantee_id: guest.id,
+      permission: "edit",
+    });
+
+    const path = `/api/v1/pages/${page.id}/share`;
+    const create = await apiRequest(path, {
+      method: "POST",
+      userId: guest.id,
+      body: { grantee_type: "link", permission: "view" },
+    });
+    const revoke = await apiRequest(`${path}/${grant.id}`, { method: "DELETE", userId: guest.id });
+    expect(create.status).toBe(403);
+    expect(revoke.status).toBe(403);
+  });
+});
+
 describe("GET /share/:token", () => {
   beforeEach(async () => {
     await resetD1Tables();

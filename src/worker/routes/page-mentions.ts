@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { eq, and, isNull, inArray } from "drizzle-orm";
 
 import type { AppContext } from "@/worker/app-context";
+import { pageIdBatches } from "@/worker/db/d1/client";
 import { pages, workspaces } from "@/worker/db/d1/schema";
 import { optionalAuth } from "@/worker/middleware/auth";
 import { rateLimit } from "@/worker/middleware/rate-limit";
@@ -47,11 +48,11 @@ pageMentionsRouter.post("/workspaces/:wid/page-mentions/resolve", optionalAuth, 
   const accessibleIds = requestedIds.filter((id) => (accessLevels.get(id) ?? "none") !== "none");
 
   const metaById = new Map<string, { title: string; icon: string | null }>();
-  if (accessibleIds.length > 0) {
+  for (const batch of pageIdBatches(accessibleIds)) {
     const rows = await db
       .select({ id: pages.id, title: pages.title, icon: pages.icon })
       .from(pages)
-      .where(and(inArray(pages.id, accessibleIds), eq(pages.workspace_id, workspaceId), isNull(pages.archived_at)));
+      .where(and(inArray(pages.id, batch), eq(pages.workspace_id, workspaceId), isNull(pages.archived_at)));
     for (const row of rows) {
       metaById.set(row.id, { title: row.title, icon: row.icon });
     }

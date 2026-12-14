@@ -1,10 +1,8 @@
 import { sql } from "drizzle-orm";
 
-import type { Db } from "@/worker/db/d1/client";
+import { pageIdBatches, type Db } from "@/worker/db/d1/client";
 import { MAX_TREE_DEPTH } from "@/shared/constants";
 import type { PageKind } from "@/shared/types";
-
-const RESOLVE_MENTIONS_BATCH_SIZE = 90;
 
 // Local D1/SQLite planner note:
 // The recursive ancestor CTE is bounded by MAX_TREE_DEPTH, while
@@ -272,10 +270,9 @@ export async function resolvePublishedMentions(
   for (const id of unique) {
     result.set(id, { pageId: id, reachable: false, title: null, icon: null });
   }
-  if (unique.length === 0) return result;
 
-  for (let i = 0; i < unique.length; i += RESOLVE_MENTIONS_BATCH_SIZE) {
-    const rows = await resolvePublishedMentionBatch(db, workspaceId, unique.slice(i, i + RESOLVE_MENTIONS_BATCH_SIZE));
+  for (const batch of pageIdBatches(unique)) {
+    const rows = await resolvePublishedMentionBatch(db, workspaceId, batch);
     for (const row of rows) {
       result.set(row.page_id, {
         pageId: row.page_id,
