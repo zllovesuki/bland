@@ -30,9 +30,9 @@ import type {
 
 const API_BASE = "/api/v1";
 const AUTH_REFRESH_PATH = "/auth/refresh";
-let pendingSessionRefresh: Promise<
-  { ok: true; data: { user: User; accessToken: string } } | { ok: false; reason: "rejected" | "network" }
-> | null = null;
+type RefreshFailure = "rejected" | "unavailable" | "network";
+type RefreshResult = { ok: true; data: { user: User; accessToken: string } } | { ok: false; reason: RefreshFailure };
+let pendingSessionRefresh: Promise<RefreshResult> | null = null;
 
 export function toApiError(err: unknown): ApiError {
   if (err && typeof err === "object" && "message" in err) {
@@ -41,36 +41,37 @@ export function toApiError(err: unknown): ApiError {
   return { error: "unknown", message: err instanceof Error ? err.message : "An unexpected error occurred" };
 }
 
-export function requestSessionRefresh(): Promise<Response> {
-  return fetch(`${API_BASE}${AUTH_REFRESH_PATH}`, {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-  });
+function isUnauthorized(status: number, error?: ApiError): boolean {
+  // The local development router rewrites 401 responses to 403.
+  return status === 401 || (status === 403 && error?.error === "unauthorized");
 }
 
-export function refreshSession(): Promise<
-  { ok: true; data: { user: User; accessToken: string } } | { ok: false; reason: "rejected" | "network" }
-> {
+function failRefresh(reason: RefreshFailure): RefreshResult {
+  const state = useAuthStore.getState();
+  if (reason === "rejected") {
+    if (state.user) state.markExpired();
+    else useAuthStore.setState({ accessToken: null, user: null, sessionMode: SESSION_MODES.ANONYMOUS });
+  } else if (state.user) {
+    state.markLocalOnly();
+  }
+  return { ok: false, reason };
+}
+
+export function refreshSession(): Promise<RefreshResult> {
   if (pendingSessionRefresh) return pendingSessionRefresh;
 
   useAuthStore.getState().setRefreshState("refreshing");
 
-  pendingSessionRefresh = (async () => {
+  pendingSessionRefresh = (async (): Promise<RefreshResult> => {
     try {
-      const res = await requestSessionRefresh();
+      const res = await fetch(`${API_BASE}${AUTH_REFRESH_PATH}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+      });
       if (!res.ok) {
-        const state = useAuthStore.getState();
-        if (state.user) {
-          state.markExpired();
-        } else {
-          useAuthStore.setState({
-            accessToken: null,
-            user: null,
-            sessionMode: SESSION_MODES.ANONYMOUS,
-          });
-        }
-        return { ok: false as const, reason: "rejected" as const };
+        const error = res.status === 403 ? await parseApiError(res) : undefined;
+        return failRefresh(isUnauthorized(res.status, error) ? "rejected" : "unavailable");
       }
 
       // ADR: refresh is the first authenticated read after an OIDC callback,
@@ -79,13 +80,9 @@ export function refreshSession(): Promise<
       persistBookmark(res);
       const data = (await res.json()) as { user: User; accessToken: string };
       useAuthStore.getState().setAuth(data.accessToken, data.user);
-      return { ok: true as const, data };
+      return { ok: true, data };
     } catch {
-      const state = useAuthStore.getState();
-      if (state.user) {
-        state.markLocalOnly();
-      }
-      return { ok: false as const, reason: "network" as const };
+      return failRefresh("network");
     } finally {
       useAuthStore.getState().setRefreshState("idle");
       pendingSessionRefresh = null;
@@ -141,10 +138,7 @@ export async function sendApiRequest(
   if (!res.ok) {
     const err = await parseApiError(res);
 
-    // Auto-refresh on 401, or the local-dev 403 workaround for unauthorized responses.
-    // OIDC start/callback are top-level navigations, not JSON API calls, so they
-    // never reach `sendApiRequest` and need no exclusion here.
-    if ((res.status === 401 || (res.status === 403 && err.error === "unauthorized")) && path !== AUTH_REFRESH_PATH) {
+    if (isUnauthorized(res.status, err) && path !== AUTH_REFRESH_PATH) {
       const refreshResult = await refreshSession();
       if (!refreshResult.ok) {
         throw err;
@@ -180,17 +174,7 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   auth: {
-    refresh: async () => {
-      const res = await apiFetch<{ user: User; accessToken: string }>(AUTH_REFRESH_PATH, {
-        method: "POST",
-      });
-      return res;
-    },
     logout: () => apiFetch<{ ok: boolean }>("/auth/logout", { method: "POST" }),
-    me: async () => {
-      const res = await apiFetch<{ user: User }>("/auth/me");
-      return res.user;
-    },
   },
 
   workspaces: {

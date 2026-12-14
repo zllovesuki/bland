@@ -6,6 +6,7 @@ import { D1_BOOKMARK_HEADER } from "@/shared/bookmark";
 let useAuthStore: typeof import("@/client/stores/auth-store").useAuthStore;
 let selectHasLocalSession: typeof import("@/client/stores/auth-store").selectHasLocalSession;
 let api: typeof import("@/client/lib/api").api;
+let refreshSession: typeof import("@/client/lib/api").refreshSession;
 
 const mockFetch = vi.fn<(input: string | URL | Request, init?: RequestInit) => Promise<Response>>();
 
@@ -19,6 +20,7 @@ beforeEach(async () => {
   useAuthStore = authMod.useAuthStore;
   selectHasLocalSession = authMod.selectHasLocalSession;
   api = apiMod.api;
+  refreshSession = apiMod.refreshSession;
 });
 
 afterEach(() => {
@@ -67,12 +69,15 @@ describe("apiFetch auto-refresh", () => {
     expect(new Headers(retryCall[1]?.headers).get("Authorization")).toBe("Bearer new-token");
   });
 
-  it("marks session expired when refresh returns non-ok", async () => {
+  it.each([
+    [401, "invalid_refresh"],
+    [403, "unauthorized"],
+  ])("marks the session expired when refresh rejects credentials with %i", async (status, error) => {
     useAuthStore.getState().setAuth("old-token", user);
 
     mockFetch
       .mockResolvedValueOnce(jsonResponse(401, { error: "unauthorized", message: "expired" }))
-      .mockResolvedValueOnce(jsonResponse(401, { error: "invalid_refresh", message: "bad token" }));
+      .mockResolvedValueOnce(jsonResponse(status, { error, message: "bad token" }));
 
     await expect(api.workspaces.list()).rejects.toEqual(expect.objectContaining({ error: "unauthorized" }));
 
@@ -80,6 +85,7 @@ describe("apiFetch auto-refresh", () => {
     expect(state.accessToken).toBeNull();
     expect(state.user).toEqual(user);
     expect(state.sessionMode).toBe(SESSION_MODES.EXPIRED);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   it("transitions to LOCAL_ONLY on network error during refresh", async () => {
@@ -109,14 +115,6 @@ describe("apiFetch auto-refresh", () => {
 
     // Should stay LOCAL_ONLY, not accidentally transition to something else
     expect(useAuthStore.getState().sessionMode).toBe(SESSION_MODES.LOCAL_ONLY);
-  });
-
-  it("does not attempt refresh for the refresh endpoint itself", async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse(401, { error: "unauthorized", message: "bad refresh" }));
-
-    await expect(api.auth.refresh()).rejects.toEqual(expect.objectContaining({ error: "unauthorized" }));
-
-    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it("throws retry error when refresh succeeds but retry fails for non-auth reason", async () => {
@@ -159,27 +157,46 @@ describe("apiFetch auto-refresh", () => {
   });
 });
 
-describe("refreshSession bookmark persistence", () => {
+describe("refreshSession", () => {
   const user = createUser();
+
+  it.each([
+    [403, "forbidden"],
+    [429, "rate_limited"],
+    [500, "internal_error"],
+    [503, "unavailable"],
+  ])("keeps the cached identity local-only when refresh returns %i", async (status, error) => {
+    useAuthStore.getState().setAuth("old-token", user);
+    mockFetch.mockResolvedValueOnce(jsonResponse(status, { error, message: "Refresh failed" }));
+
+    await expect(refreshSession()).resolves.toEqual({ ok: false, reason: "unavailable" });
+
+    expect(useAuthStore.getState()).toMatchObject({
+      sessionMode: SESSION_MODES.LOCAL_ONLY,
+      refreshState: "idle",
+      accessToken: null,
+      user,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
 
   it("persists the response D1 bookmark on successful refresh", async () => {
     mockFetch.mockResolvedValueOnce(
       jsonResponse(200, { accessToken: "fresh-token", user }, { [D1_BOOKMARK_HEADER]: "post-oidc-bookmark" }),
     );
 
-    const { refreshSession } = await import("@/client/lib/api");
     const result = await refreshSession();
     expect(result.ok).toBe(true);
     expect(localStorage.getItem(STORAGE_KEYS.D1_BOOKMARK)).toBe("post-oidc-bookmark");
   });
 
-  it("leaves stored bookmark untouched on failure", async () => {
+  it("keeps an anonymous session and its bookmark on rejection without retrying refresh", async () => {
     localStorage.setItem(STORAGE_KEYS.D1_BOOKMARK, "preserved");
     mockFetch.mockResolvedValueOnce(jsonResponse(401, { error: "unauthorized", message: "bad" }));
 
-    const { refreshSession } = await import("@/client/lib/api");
-    const result = await refreshSession();
-    expect(result.ok).toBe(false);
+    await expect(refreshSession()).resolves.toEqual({ ok: false, reason: "rejected" });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(useAuthStore.getState().sessionMode).toBe(SESSION_MODES.ANONYMOUS);
     expect(localStorage.getItem(STORAGE_KEYS.D1_BOOKMARK)).toBe("preserved");
   });
 });

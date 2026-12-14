@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { eq } from "drizzle-orm";
-import { jwtVerify } from "jose";
+import { errors, jwtVerify } from "jose";
 
 import type { AppContext } from "@/worker/app-context";
 import { users } from "@/worker/db/d1/schema";
@@ -26,33 +26,35 @@ auth.post("/auth/refresh", rateLimit("RL_AUTH"), async (c) => {
     return c.json({ error: "unauthorized", message: "No refresh token" }, 401);
   }
 
+  let userId: string;
   try {
     const { payload } = await jwtVerify(refreshToken, getJwtSecret(c.env), {
       algorithms: [JWT_ALGORITHM],
     });
 
-    if (!payload.sub || payload.type !== "refresh") {
+    if (typeof payload.sub !== "string" || !payload.sub || payload.type !== "refresh") {
       log.info("refresh_failed", { reason: "invalid_token" });
       return c.json({ error: "unauthorized", message: "Invalid refresh token" }, 401);
     }
-
-    const db = c.get("db");
-    const user = await db.select().from(users).where(eq(users.id, payload.sub)).get();
-
-    if (!user) {
-      log.info("refresh_failed", { reason: "user_not_found" });
-      clearRefreshCookie(c);
-      return c.json({ error: "unauthorized", message: "User not found" }, 401);
-    }
-    const accessToken = await createAccessToken(user.id, c.env);
-    log.info("refresh_success", { userId: user.id });
-
-    return c.json({ user: toUserResponse(user), accessToken });
-  } catch {
+    userId = payload.sub;
+  } catch (err) {
+    if (!(err instanceof errors.JOSEError)) throw err;
     log.info("refresh_failed", { reason: "expired_or_invalid" });
     clearRefreshCookie(c);
     return c.json({ error: "unauthorized", message: "Invalid or expired refresh token" }, 401);
   }
+
+  const db = c.get("db");
+  const user = await db.select().from(users).where(eq(users.id, userId)).get();
+  if (!user) {
+    log.info("refresh_failed", { reason: "user_not_found" });
+    clearRefreshCookie(c);
+    return c.json({ error: "unauthorized", message: "User not found" }, 401);
+  }
+
+  const accessToken = await createAccessToken(user.id, c.env);
+  log.info("refresh_success", { userId: user.id });
+  return c.json({ user: toUserResponse(user), accessToken });
 });
 
 // POST /auth/logout

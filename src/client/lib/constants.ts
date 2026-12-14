@@ -8,9 +8,6 @@ export const STORAGE_KEYS = {
   EMOJI_RECENTS: "bland:emoji-recents",
 } as const;
 
-export const SECURITY_VERIFICATION_UNAVAILABLE_MESSAGE =
-  "Security verification is unavailable right now. Please try again.";
-
 export const SESSION_MODES = {
   AUTHENTICATED: "authenticated",
   LOCAL_ONLY: "local-only",
