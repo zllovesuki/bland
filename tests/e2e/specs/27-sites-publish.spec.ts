@@ -143,6 +143,59 @@ async function gotoPublicDocWhenReady(
 }
 
 test.describe("sites - publish flow", () => {
+  test("saving a new slug respects a site taken offline while the dialog is open", async ({
+    authenticatedPage: { page, accessToken },
+    e2eContext,
+    e2eWorkspace,
+  }) => {
+    const { pageId, workspaceId, workspaceSlug } = await createTestPage(page, accessToken, "Welcome", e2eWorkspace);
+    await page.goto(`/${workspaceSlug}/${pageId}`);
+    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await page.getByRole("tab", { name: "Publish" }).click();
+    await expect(page.getByText("Not published", { exact: true })).toBeVisible();
+
+    const slug = page.getByRole("textbox", { name: "Site slug" });
+    await slug.fill(workspaceSlug);
+    await page.getByRole("button", { name: "Create site" }).click();
+    await page.getByRole("button", { name: "Publish this page" }).click();
+    await expect(page.getByText("Live on the web")).toBeVisible();
+
+    const newSlug = `${workspaceSlug}-new`;
+    await slug.fill(newSlug);
+    await patchSite(page.request, accessToken, workspaceId, { published: false });
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Site is offline")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy public URL" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Bring site online" }).click();
+    await expect(page.getByText(siteOrigin(e2eContext.baseUrl, newSlug))).toBeVisible();
+  });
+
+  test("stopping direct publication keeps a child published through its parent", async ({
+    authenticatedPage: { page, accessToken },
+    e2eWorkspace,
+  }) => {
+    const { workspaceSlug, workspaceId, pageId } = await createTestPage(page, accessToken, "Guide", e2eWorkspace);
+    const child = await page.request.post(`/api/v1/workspaces/${workspaceId}/pages`, {
+      data: { title: "Introduction", parent_id: pageId },
+      headers: authHeaders(accessToken),
+    });
+    expect(child.ok()).toBe(true);
+    const {
+      page: { id: childId },
+    } = (await child.json()) as { page: { id: string } };
+    await patchSite(page.request, accessToken, workspaceId, { slug: workspaceSlug, published: true });
+    await publishPage(page.request, accessToken, workspaceId, pageId);
+
+    await page.goto(`/${workspaceSlug}/${childId}`);
+    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await page.getByRole("tab", { name: "Publish" }).click();
+    await page.getByRole("button", { name: "Publish directly" }).click();
+    await expect(page.getByText("this page stays published through Guide")).toBeVisible();
+    await page.getByRole("button", { name: "Stop publishing directly" }).click();
+    await expect(page.getByRole("button", { name: "Publish directly" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Copy public URL" })).toBeVisible();
+  });
+
   test("owner publishes pages and cached public HTML can remain stale until TTL", async ({
     authenticatedPage: { page, accessToken },
     e2eContext,

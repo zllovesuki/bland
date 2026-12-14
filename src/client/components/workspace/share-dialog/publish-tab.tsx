@@ -52,7 +52,6 @@ export function PublishTabContent() {
   const sitePublished = !!siteRow?.published_at;
   const showManageSite = isActionVisible(publishAffordance.manageSite);
   const canManage = isActionEnabled(publishAffordance.manageSite);
-  const siteReady = !!siteRow && sitePublished;
 
   return (
     <div className="space-y-4">
@@ -61,7 +60,7 @@ export function PublishTabContent() {
       {pageStatus ? (
         <PagePublicationSection
           status={pageStatus}
-          siteReady={siteReady}
+          siteReady={sitePublished}
           showManageSite={showManageSite}
           canManage={canManage}
           saving={saving}
@@ -154,35 +153,37 @@ function PagePublicationSection({
           onToggleHome={onToggleHome}
         />
       ) : (
-        <p className="text-xs text-zinc-500">Only admins can publish pages.</p>
+        <p className="text-xs text-zinc-500">Only owners and admins can publish pages.</p>
       )}
     </section>
   );
 }
 
 function StatusRow({ status }: { status: SitePageStatus }) {
-  if (status.is_explicit_root) {
+  if (!status.public_url) {
     return (
       <div className="flex items-center gap-2">
-        <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
-        <span className="text-sm font-medium text-zinc-200">Live on the web</span>
+        <span className="h-2 w-2 rounded-full bg-zinc-500" aria-hidden="true" />
+        <span className="text-sm font-medium text-zinc-300">
+          {status.published ? "Site is offline" : "Not published"}
+        </span>
       </div>
     );
   }
-  if (status.inherited_from) {
+  if (!status.is_explicit_root && status.inherited_from) {
     return (
       <div className="flex items-center gap-2">
         <span className="h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
         <span className="text-sm font-medium text-zinc-200">
-          Live via <span className="text-zinc-100">{status.inherited_from.title || "ancestor"}</span>
+          Live via <span className="text-zinc-100">{status.inherited_from.title || "a parent page"}</span>
         </span>
       </div>
     );
   }
   return (
     <div className="flex items-center gap-2">
-      <span className="h-2 w-2 rounded-full bg-zinc-500" aria-hidden="true" />
-      <span className="text-sm font-medium text-zinc-300">Page is private</span>
+      <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+      <span className="text-sm font-medium text-zinc-200">Live on the web</span>
     </div>
   );
 }
@@ -230,15 +231,12 @@ function PageActions({
   onUnpublish,
   onToggleHome,
 }: PageActionsProps) {
-  // Inherited-from-ancestor: explain the relationship and offer a way to
-  // promote the page to its own root.
   if (!status.is_explicit_root && status.inherited_from) {
     return (
       <div className="space-y-2">
-        <p className="text-xs text-zinc-400">
-          This page is live because{" "}
-          <span className="text-zinc-200">{status.inherited_from.title || "an ancestor"}</span> is published.
-        </p>
+        {!status.public_url && (
+          <p className="text-xs text-zinc-400">Published through {status.inherited_from.title || "a parent page"}.</p>
+        )}
         <button
           type="button"
           disabled={!canManage || saving || !siteReady}
@@ -252,10 +250,15 @@ function PageActions({
     );
   }
 
-  // Explicit root: stop-publishing primary + set-as-home secondary
   if (status.is_explicit_root) {
     return (
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {status.inherited_from && (
+          <p className="basis-full text-xs text-zinc-400">
+            If you stop publishing directly, this page stays published through{" "}
+            {status.inherited_from.title || "a parent page"}.
+          </p>
+        )}
         <button
           type="button"
           disabled={!canManage || saving}
@@ -263,7 +266,7 @@ function PageActions({
           className="inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 transition-colors hover:bg-zinc-700 hover:text-zinc-100 disabled:opacity-50"
         >
           {unpublishPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          Stop publishing
+          {status.inherited_from ? "Stop publishing directly" : "Stop publishing"}
         </button>
         <button
           type="button"
@@ -284,9 +287,8 @@ function PageActions({
     );
   }
 
-  // Not published: primary "Publish this page" CTA, or note when no site exists yet
   if (!siteReady) {
-    return <p className="text-xs text-zinc-500">Set up your site URL below to publish this page.</p>;
+    return <p className="text-xs text-zinc-500">Bring your site online to publish this page.</p>;
   }
 
   return (

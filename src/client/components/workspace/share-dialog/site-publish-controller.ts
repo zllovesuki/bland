@@ -3,13 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useCopyFeedback } from "@/shared/browser/use-copy-feedback";
 import { api, toApiError } from "@/client/lib/api";
-import {
-  sitePageStatusQueryKey,
-  sitePageStatusQueryOptions,
-  siteQueryKey,
-  siteQueryOptions,
-} from "@/client/lib/queries/site";
-import type { PageKind } from "@/shared/types";
+import { sitePageStatusQueryOptions, siteQueryKey, siteQueryOptions } from "@/client/lib/queries/site";
+import type { PageKind, WorkspaceSiteUpdateRequest } from "@/shared/types";
 
 import type { SitePublishValue } from "./types";
 
@@ -84,16 +79,12 @@ export function useSitePublishController({
     setSeedFromServer(serverSlug);
   }
 
-  const invalidatePublishState = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: siteQueryKey(workspaceId) });
-    queryClient.invalidateQueries({ queryKey: sitePageStatusQueryKey(workspaceId, pageId) });
-  }, [queryClient, workspaceId, pageId]);
+  const invalidatePublishState = () => queryClient.invalidateQueries({ queryKey: siteQueryKey(workspaceId) });
 
   const updateMutation = useMutation({
-    mutationFn: (body: { slug?: string; published?: boolean; home_page_id?: string | null }) =>
-      api.site.update(workspaceId, body),
+    mutationFn: (body: WorkspaceSiteUpdateRequest) => api.site.update(workspaceId, body),
     onMutate: () => setLocalError(null),
-    onSuccess: () => invalidatePublishState(),
+    onSuccess: invalidatePublishState,
     onError: (err) => setLocalError(toApiError(err).message),
     onSettled: () => setUpdateAction(null),
   });
@@ -101,26 +92,23 @@ export function useSitePublishController({
   const publishMutation = useMutation({
     mutationFn: () => api.site.addRoot(workspaceId, pageId),
     onMutate: () => setLocalError(null),
-    onSuccess: () => invalidatePublishState(),
+    onSuccess: invalidatePublishState,
     onError: (err) => setLocalError(toApiError(err).message),
   });
 
   const unpublishMutation = useMutation({
     mutationFn: () => api.site.removeRoot(workspaceId, pageId),
     onMutate: () => setLocalError(null),
-    onSuccess: () => invalidatePublishState(),
+    onSuccess: invalidatePublishState,
     onError: (err) => setLocalError(toApiError(err).message),
   });
 
   const saveSiteSlug = useCallback(
     async (slug: string) => {
       setUpdateAction("slug");
-      // First-time slug save also publishes the site so the user does not
-      // have to make two clicks to bring a new site online.
-      const published = sitePublished || !siteRow;
-      await updateMutation.mutateAsync({ slug, published });
+      await updateMutation.mutateAsync(siteRow ? { slug } : { slug, published: true });
     },
-    [updateMutation, sitePublished, siteRow],
+    [updateMutation, siteRow],
   );
 
   const toggleSitePublished = useCallback(async () => {
