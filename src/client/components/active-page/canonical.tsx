@@ -7,7 +7,7 @@ import { useCanonicalPageContext } from "@/client/components/workspace/use-canon
 import { ActivePageProvider } from "@/client/components/active-page/provider";
 import { useActivePageActions, useActivePageSync } from "@/client/components/active-page/use-active-page";
 import { parseDocMessage } from "@/shared/doc-messages";
-import type { ActivePageAccess } from "@/client/lib/active-page-model";
+import { needsRestrictedAncestors, type ActivePageAccess } from "@/client/lib/active-page-model";
 import type { Page } from "@/shared/types";
 
 /**
@@ -18,11 +18,6 @@ import type { Page } from "@/shared/types";
 export function CanonicalActivePageBoundary({ children }: { children: ReactNode }) {
   const params = useParams({ strict: false }) as { workspaceSlug: string; pageId: string };
   const { workspaceId: effectiveWorkspaceId, accessMode, workspaceRole, currentPageMeta } = useCanonicalPageContext();
-  // Role flows from the workspace replica so restricted-ancestor loading does
-  // not depend on the `/members` fetch (which is empty on shared-surface
-  // replicas and scoped to self on guest surfaces).
-  const role = workspaceRole;
-
   const cachedAccess = usePageAccessMode(params.pageId);
 
   const onLivePageLoaded = (page: Page, access: ActivePageAccess) => {
@@ -41,8 +36,7 @@ export function CanonicalActivePageBoundary({ children }: { children: ReactNode 
       surface="canonical"
       workspaceId={effectiveWorkspaceId}
       pageId={params.pageId}
-      accessMode={accessMode}
-      role={role}
+      shouldLoadRestrictedAncestors={needsRestrictedAncestors(accessMode, workspaceRole)}
       cachedPageMeta={currentPageMeta}
       cachedAccess={cachedAccess}
       shareToken={null}

@@ -37,8 +37,7 @@ export function SharedActivePageBoundary({ children }: { children: ReactNode }) 
       surface="shared"
       workspaceId={workspaceId}
       pageId={activePageId}
-      accessMode="shared"
-      role={null}
+      shouldLoadRestrictedAncestors={activePageId !== rootPageId}
       cachedPageMeta={null}
       cachedAccess={null}
       shareToken={token}

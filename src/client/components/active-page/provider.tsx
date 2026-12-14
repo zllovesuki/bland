@@ -10,7 +10,7 @@ import { createRequestGuard } from "@/client/lib/request-guard";
 import { reportClientError } from "@/client/lib/report-client-error";
 import { useAuthStore } from "@/client/stores/auth-store";
 import { useOnline } from "@/client/hooks/use-online";
-import type { PageAccessMode, WorkspaceAccessMode } from "@/client/stores/workspace-replica";
+import type { PageAccessMode } from "@/client/stores/workspace-replica";
 import type { FailureKind } from "@/client/lib/classify-failure";
 import {
   type ActivePageAccess,
@@ -21,18 +21,16 @@ import {
   type ActivePageSurface,
   accessFromCachedPage,
   getPageLoadFailureAction,
-  needsRestrictedAncestors,
 } from "@/client/lib/active-page-model";
 import { useMaybeWorkspaceView } from "@/client/components/workspace/use-workspace-view";
 import { ActivePageContexts } from "./use-active-page";
-import type { GetPageResponse, Page, PageAncestor, WorkspaceRole } from "@/shared/types";
+import type { GetPageResponse, Page, PageAncestor } from "@/shared/types";
 
 interface ActivePageProviderProps {
   surface: ActivePageSurface;
   workspaceId: string | null;
   pageId: string;
-  accessMode: WorkspaceAccessMode | null;
-  role: WorkspaceRole | null;
+  shouldLoadRestrictedAncestors: boolean;
   cachedPageMeta: Page | null;
   cachedAccess: PageAccessMode | null;
   shareToken: string | null;
@@ -144,8 +142,7 @@ export function ActivePageProvider({
   surface,
   workspaceId,
   pageId,
-  accessMode,
-  role,
+  shouldLoadRestrictedAncestors,
   cachedPageMeta,
   cachedAccess,
   shareToken,
@@ -157,7 +154,6 @@ export function ActivePageProvider({
   const online = useOnline();
   const sessionMode = useAuthStore((s) => s.sessionMode);
   const workspaceView = useMaybeWorkspaceView();
-  const shouldLoadRestrictedAncestors = needsRestrictedAncestors(accessMode, role);
 
   const pageLoadTarget = useMemo(
     () =>

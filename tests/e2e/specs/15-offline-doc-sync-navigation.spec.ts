@@ -47,13 +47,15 @@ test.describe("offline doc sync navigation", () => {
     await page.locator(".tiptap").waitFor({ timeout: 30_000 });
     await expect(page.getByText("Connected")).toBeVisible({ timeout: 15_000 });
 
+    // The sidebar loads separately from the editor. Let Vite serve it before disconnecting.
+    const sidebarLink = page.locator(`aside nav a[data-page-id="${pageB.pageId}"]`).first();
+    await expect(sidebarLink).toBeVisible();
     await page.context().setOffline(true);
     await expect(page.getByText("Offline. Your edits are saved locally and will sync when you're back.")).toBeVisible({
       timeout: 10_000,
     });
 
     const errorsBeforeNavigation = docSyncErrors.length;
-    const sidebarLink = page.locator("aside nav a").filter({ hasText: "Offline Target" }).first();
     await sidebarLink.click();
 
     await page.waitForURL(`**/${pageB.pageId}`, { timeout: 15_000 });
@@ -82,6 +84,8 @@ test.describe("offline doc sync navigation", () => {
     await page.locator(".tiptap").waitFor({ timeout: 30_000 });
     await expect(page.getByText("Connected")).toBeVisible({ timeout: 15_000 });
 
+    const sidebarLink = page.locator(`aside nav a[data-page-id="${pageB.pageId}"]`).first();
+    await expect(sidebarLink).toBeVisible();
     await page.context().setOffline(true);
     await expect(page.getByText("Offline. Your edits are saved locally and will sync when you're back.")).toBeVisible({
       timeout: 10_000,
@@ -89,7 +93,6 @@ test.describe("offline doc sync navigation", () => {
 
     const snapshotRequestsBeforeNavigation = snapshotRequests.length;
     const errorsBeforeNavigation = docSyncErrors.length;
-    const sidebarLink = page.locator("aside nav a").filter({ hasText: "Offline Uncached Target" }).first();
     await sidebarLink.click();
 
     await page.waitForURL(`**/${pageB.pageId}`, { timeout: 15_000 });

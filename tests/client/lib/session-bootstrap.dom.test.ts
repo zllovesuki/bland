@@ -17,17 +17,18 @@ describe("stripOidcMarker", () => {
     expect(window.location.pathname).toBe("/workspaces");
   });
 
-  it("preserves other query params", () => {
-    window.history.replaceState(null, "", "/invite/abc?accept=1&oidc=1");
+  it("clears repeated callback markers while preserving other parameters and the hash", () => {
+    window.history.replaceState(null, "", "/invite/abc?oidc=0&accept=1&oidc=1#details");
     stripOidcMarker();
     expect(window.location.search).toBe("?accept=1");
     expect(window.location.pathname).toBe("/invite/abc");
+    expect(window.location.hash).toBe("#details");
   });
 
   it("is a no-op when the marker is absent", () => {
-    window.history.replaceState(null, "", "/workspaces?accept=1");
+    window.history.replaceState(null, "", "/workspaces?accept=1&oidc=0");
     stripOidcMarker();
-    expect(window.location.search).toBe("?accept=1");
+    expect(window.location.search).toBe("?accept=1&oidc=0");
   });
 });
 

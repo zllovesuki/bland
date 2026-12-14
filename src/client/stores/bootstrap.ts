@@ -2,6 +2,7 @@ import { liveQuery, type Subscription } from "dexie";
 import { docCache } from "@/client/lib/doc-cache-registry";
 import { queryClient } from "@/client/lib/query-client";
 import { clearPwaRuntimeCaches } from "@/client/lib/pwa";
+import { isLoginOrSharePath } from "@/client/lib/session-bootstrap";
 import { SESSION_MODES, type SessionMode } from "@/client/lib/constants";
 import { useAuthStore } from "./auth-store";
 import { db, type MemberWorkspaceRow, type WorkspacePageRow, type WorkspaceReplicaRow } from "./db/bland-db";
@@ -94,17 +95,8 @@ function resetAllProjections(): void {
   resetSharedInboxProjection();
 }
 
-/**
- * Pure predicate: does the current navigation destination need the local
- * workspace replica loaded? Pre-login / share-token / invite paths do not
- * and must not pay Dexie hydration cost.
- */
 export function getNeedsLocalWorkspace(pathname: string, sessionMode: SessionMode): boolean {
-  if (sessionMode === SESSION_MODES.ANONYMOUS) return false;
-  if (pathname.startsWith("/login")) return false;
-  if (pathname.startsWith("/invite/")) return false;
-  if (pathname.startsWith("/s/")) return false;
-  return true;
+  return sessionMode !== SESSION_MODES.ANONYMOUS && !isLoginOrSharePath(pathname) && !pathname.startsWith("/invite/");
 }
 
 /**

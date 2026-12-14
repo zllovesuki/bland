@@ -53,11 +53,17 @@ describe("getNeedsLocalWorkspace", () => {
 
   it("returns false on login / invite / share-token routes", () => {
     expect(bootstrap.getNeedsLocalWorkspace("/login", SESSION_MODES.AUTHENTICATED)).toBe(false);
+    expect(bootstrap.getNeedsLocalWorkspace("/login/", SESSION_MODES.AUTHENTICATED)).toBe(false);
     expect(bootstrap.getNeedsLocalWorkspace("/invite/abc", SESSION_MODES.AUTHENTICATED)).toBe(false);
     expect(bootstrap.getNeedsLocalWorkspace("/s/xyz", SESSION_MODES.LOCAL_ONLY)).toBe(false);
   });
 
-  it("returns true on authenticated / local-only / expired sessions for workspace-ish paths", () => {
+  it("hydrates workspace slugs that start with login", () => {
+    expect(bootstrap.getNeedsLocalWorkspace("/login-team", SESSION_MODES.AUTHENTICATED)).toBe(true);
+    expect(bootstrap.getNeedsLocalWorkspace("/login-team/page", SESSION_MODES.LOCAL_ONLY)).toBe(true);
+  });
+
+  it("hydrates local routes for authenticated, local-only and expired sessions", () => {
     expect(bootstrap.getNeedsLocalWorkspace("/", SESSION_MODES.AUTHENTICATED)).toBe(true);
     expect(bootstrap.getNeedsLocalWorkspace("/profile", SESSION_MODES.AUTHENTICATED)).toBe(true);
     expect(bootstrap.getNeedsLocalWorkspace("/shared-with-me", SESSION_MODES.AUTHENTICATED)).toBe(true);

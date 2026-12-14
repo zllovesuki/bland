@@ -32,6 +32,8 @@ describe("session bootstrap", () => {
   it("runs background refresh on public routes when only the session hint exists", () => {
     expect(getSessionBootstrapStrategy("/", false, HINT)).toBe("background");
     expect(getSessionBootstrapStrategy("/login", false, HINT)).toBe("background");
+    expect(getSessionBootstrapStrategy("/login/", false, HINT)).toBe("background");
+    expect(getSessionBootstrapStrategy("/s/share-token", false, HINT)).toBe("background");
   });
 
   it("blocks invite acceptance when the session hint exists without a cached user", () => {
@@ -42,6 +44,7 @@ describe("session bootstrap", () => {
     expect(getSessionBootstrapStrategy("/shared-with-me", false, HINT)).toBe("block");
     expect(getSessionBootstrapStrategy("/profile", false, HINT)).toBe("block");
     expect(getSessionBootstrapStrategy("/workspace-slug", false, HINT)).toBe("block");
+    expect(getSessionBootstrapStrategy("/login-team/page", false, HINT)).toBe("block");
   });
 
   it("forces block when the oidc=1 marker is present even with a stored user", () => {
@@ -50,7 +53,13 @@ describe("session bootstrap", () => {
     expect(getSessionBootstrapStrategy("/invite/abc", true, HINT, "?accept=1&oidc=1")).toBe("block");
   });
 
-  it("ignores oidc=0 markers", () => {
-    expect(getSessionBootstrapStrategy("/", false, "")).toBe("skip");
+  it("blocks if any repeated oidc parameter marks a callback", () => {
+    expect(getSessionBootstrapStrategy("/", true, "", "?oidc=0&oidc=1")).toBe("block");
+    expect(getSessionBootstrapStrategy("/", true, "", "?oidc=1&oidc=0")).toBe("block");
+  });
+
+  it("ignores oidc=0", () => {
+    expect(getSessionBootstrapStrategy("/", false, "", "?oidc=0")).toBe("skip");
+    expect(getSessionBootstrapStrategy("/", true, HINT, "?oidc=0")).toBe("background");
   });
 });

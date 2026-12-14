@@ -1,6 +1,5 @@
 import { OIDC_RETURN_MARKER, SESSION_HINT_COOKIE } from "@/shared/auth";
 
-const PUBLIC_BOOTSTRAP_PATH_PREFIXES = ["/login", "/s/"] as const;
 export type SessionBootstrapStrategy = "skip" | "background" | "block";
 
 export function hasSessionRefreshHint(cookieHeader = typeof document === "undefined" ? "" : document.cookie): boolean {
@@ -10,31 +9,18 @@ export function hasSessionRefreshHint(cookieHeader = typeof document === "undefi
   });
 }
 
-function isPublicBootstrapPath(pathname: string): boolean {
-  if (pathname === "/") return true;
-  if (pathname === "/login") return true;
-  return PUBLIC_BOOTSTRAP_PATH_PREFIXES.some((prefix) =>
-    prefix === "/login" ? pathname === prefix : pathname.startsWith(prefix),
-  );
+export function isLoginOrSharePath(pathname: string): boolean {
+  return pathname === "/login" || pathname === "/login/" || pathname.startsWith("/s/");
 }
 
-function isInvitePath(pathname: string): boolean {
-  return pathname.startsWith("/invite/");
-}
-
-export function hasOidcMarker(search?: string): boolean {
-  if (search === undefined) {
-    if (typeof window === "undefined") return false;
-    search = window.location.search;
-  }
-  if (!search) return false;
-  return new URLSearchParams(search.startsWith("?") ? search.slice(1) : search).has(OIDC_RETURN_MARKER);
+export function hasOidcMarker(search = globalThis.location?.search): boolean {
+  return new URLSearchParams(search).has(OIDC_RETURN_MARKER, "1");
 }
 
 export function stripOidcMarker(): void {
   if (typeof window === "undefined") return;
   const params = new URLSearchParams(window.location.search);
-  if (!params.has(OIDC_RETURN_MARKER)) return;
+  if (!params.has(OIDC_RETURN_MARKER, "1")) return;
   params.delete(OIDC_RETURN_MARKER);
   const next = params.toString();
   const url = `${window.location.pathname}${next ? `?${next}` : ""}${window.location.hash}`;
@@ -47,9 +33,7 @@ export interface PostOidcBootstrapDeps {
   navigate: (url: string) => void;
 }
 
-// ADR: post-OIDC refresh failure must fail closed. The cached user may belong
-// to a prior identity; rendering before the fresh bland JWT is confirmed would
-// leak stale workspace/Dexie data for the old user.
+// A failed callback refresh leaves the cached identity unverified.
 export async function performBootstrapRefresh(
   postOidcReturn: boolean,
   deps: PostOidcBootstrapDeps,
@@ -71,20 +55,9 @@ export function getSessionBootstrapStrategy(
   cookieHeader?: string,
   search?: string,
 ): SessionBootstrapStrategy {
-  // ADR: post-OIDC redirects carry the marker so the SPA blocks on refresh +
-  // owner validation. A prior cached user from a different identity must never
-  // render before the freshly-minted bland JWT is exchanged.
+  // The callback can switch accounts. Confirm the new identity before hydrating local data.
   if (hasOidcMarker(search)) return "block";
-
   if (hasStoredUser) return "background";
-
-  if (!hasSessionRefreshHint(cookieHeader)) {
-    return "skip";
-  }
-
-  // Invite acceptance triggers a write the moment the SPA mounts; refresh
-  // must complete before the auto-accept fires.
-  if (isInvitePath(pathname)) return "block";
-
-  return isPublicBootstrapPath(pathname) ? "background" : "block";
+  if (!hasSessionRefreshHint(cookieHeader)) return "skip";
+  return pathname === "/" || isLoginOrSharePath(pathname) ? "background" : "block";
 }

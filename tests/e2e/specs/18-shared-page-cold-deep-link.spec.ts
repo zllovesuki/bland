@@ -40,7 +40,7 @@ test.describe("shared page route - cold deep-link", () => {
     await sharedContext.close();
   });
 
-  test("shared-root canvas page mounts the canvas surface (not the editor) via the seed path", async ({
+  test("a shared canvas opens at the root without fetching metadata or ancestors", async ({
     authenticatedPage: { page, accessToken },
     e2eWorkspace,
     browser,
@@ -53,20 +53,18 @@ test.describe("shared page route - cold deep-link", () => {
     const pageErrors: string[] = [];
     sharedPageView.on("pageerror", (err) => pageErrors.push(err.message));
 
-    // Critical: share-root seed path (SharedActivePageBoundary) must carry `kind: "canvas"`
-    // without relying on the live /workspaces/:wid/pages/:pid fetch.
-    const pageFetches: string[] = [];
+    const pagePath = `/api/v1/workspaces/${canvasPage.workspaceId}/pages/${canvasPage.pageId}`;
+    const redundantRequests: string[] = [];
     sharedPageView.on("request", (req) => {
-      const url = new URL(req.url());
-      if (url.pathname === `/api/v1/workspaces/${canvasPage.workspaceId}/pages/${canvasPage.pageId}`) {
-        pageFetches.push(req.url());
-      }
+      const { pathname } = new URL(req.url());
+      if (pathname === pagePath || pathname === `${pagePath}/ancestors`) redundantRequests.push(pathname);
     });
 
     await sharedPageView.goto(`/s/${share.token}`);
 
     await sharedPageView.locator(".excalidraw").waitFor({ state: "attached", timeout: 30_000 });
     await expect(sharedPageView.locator(".tiptap")).toHaveCount(0);
+    expect(redundantRequests).toEqual([]);
     expect(pageErrors).toEqual([]);
 
     await sharedContext.close();
