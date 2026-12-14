@@ -3,13 +3,16 @@ import { runInDurableObject } from "cloudflare:test";
 import { drizzle } from "drizzle-orm/durable-sqlite";
 import * as Y from "yjs";
 import * as docSyncSchema from "@/worker/db/docsync-do/schema";
+import type { DocSync } from "@/worker/durable-objects/doc-sync";
+import type { WorkspaceIndexer } from "@/worker/durable-objects/workspace-indexer";
 import { YJS_DOCUMENT_STORE, YJS_PAGE_TITLE } from "@/shared/constants";
 
+// Smaller chunks let fixtures exercise multi-row reads with modest documents.
 const CHUNK_SIZE = 32 * 1024;
 
 export async function runInDocSync<R>(
   pageId: string,
-  fn: (instance: unknown, state: DurableObjectState) => R | Promise<R>,
+  fn: (instance: DocSync, state: DurableObjectState) => R | Promise<R>,
 ): Promise<R> {
   const stub = env.DocSync.getByName(pageId);
   return runInDurableObject(stub, fn);
@@ -17,7 +20,7 @@ export async function runInDocSync<R>(
 
 export async function runInWorkspaceIndexer<R>(
   workspaceId: string,
-  fn: (instance: unknown, state: DurableObjectState) => R | Promise<R>,
+  fn: (instance: WorkspaceIndexer, state: DurableObjectState) => R | Promise<R>,
 ): Promise<R> {
   const stub = env.WorkspaceIndexer.getByName(workspaceId);
   return runInDurableObject(stub, fn);
@@ -55,14 +58,7 @@ export function buildYjsDocBytes(title: string, bodyText: string): Uint8Array {
   }
 }
 
-/**
- * Writes persisted Yjs snapshot bytes directly into the DocSync DO-local
- * SQLite via `runInDurableObject`. The rows (`snapshot_chunks` +
- * `snapshot_meta`) and the 32 KiB chunking match what `DocSync.onSave`
- * writes, so `getSnapshotResponse` / `getIndexPayload` read them back the
- * same way whether the bytes came from a live client session or this
- * helper.
- */
+/** Seeds a persisted snapshot directly, bypassing DocSync.onSave and its projections. */
 export async function seedDocSyncSnapshot(pageId: string, bytes: Uint8Array): Promise<void> {
   await runInDocSync(pageId, (_instance, state) => {
     const doDb = drizzle(state.storage, { schema: docSyncSchema });

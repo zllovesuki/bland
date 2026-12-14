@@ -8,19 +8,21 @@ import { runInWorkspaceIndexer } from "@tests/worker/helpers/do";
 import { seedPage, seedUser, seedWorkspace } from "@tests/worker/helpers/seeds";
 
 async function searchIndexerHas(workspaceId: string, query: string, pageId: string): Promise<boolean> {
-  return runInWorkspaceIndexer(workspaceId, async (instance) => {
-    const stub = instance as { search(query: string, limit: number): Promise<{ items: { pageId: string }[] }> };
-    const res = await stub.search(query, 10);
-    return res.items.some((item) => item.pageId === pageId);
-  });
+  const res = await env.WorkspaceIndexer.getByName(workspaceId).search(query, 10);
+  return res.items.some((item) => item.pageId === pageId);
 }
 
 async function clearIndexer(workspaceId: string): Promise<void> {
-  await runInWorkspaceIndexer(workspaceId, async (instance) => {
-    const stub = instance as { clear(): Promise<unknown> };
-    await stub.clear();
-  });
+  await env.WorkspaceIndexer.getByName(workspaceId).clear();
 }
+
+it("reports failed search index deletes to the caller", async () => {
+  await runInWorkspaceIndexer(ulid(), async (indexer, state) => {
+    state.storage.sql.exec("DROP TABLE pages_fts");
+    await expect(indexer.removePage(ulid())).rejects.toThrow();
+    await expect(indexer.clear()).rejects.toThrow();
+  });
+});
 
 describe("handleSearchIndexMessage", () => {
   beforeEach(async () => {
@@ -42,10 +44,7 @@ describe("handleSearchIndexMessage", () => {
     });
 
     // Pre-seed an entry to prove removal happens.
-    await runInWorkspaceIndexer(ws.id, async (instance) => {
-      const stub = instance as { indexPage(id: string, title: string, body: string): Promise<unknown> };
-      await stub.indexPage(page.id, "Soon archived", "soon archived body");
-    });
+    await env.WorkspaceIndexer.getByName(ws.id).indexPage(page.id, "Soon archived", "soon archived body");
     expect(await searchIndexerHas(ws.id, "Soon archived", page.id)).toBe(true);
 
     // Now mark archived in D1 and run the consumer.

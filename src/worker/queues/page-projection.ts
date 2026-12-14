@@ -28,10 +28,6 @@ export async function handlePageProjection(pageId: string, env: Env): Promise<Ta
   // ADR: keep Tiptap/y-tiptap projection out of Worker startup.
   const { projectPageJson } = await import("@/worker/sites/project-page-json");
   const projected = await projectPageJson(env, pageId);
-  if (!projected) {
-    log.info("sites_projection_skipped", { pageId, workspaceId: page.workspace_id, reason: "snapshot_missing" });
-    return { kind: "ok" };
-  }
 
   await writeSiteR2(env, page.workspace_id, pageId, {
     content: projected.content,

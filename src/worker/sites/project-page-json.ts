@@ -14,7 +14,7 @@ export interface ProjectedPageJson {
   metrics: EditorTextMetrics;
 }
 
-export async function projectPageJson(env: Pick<Env, "DocSync">, pageId: string): Promise<ProjectedPageJson | null> {
+export async function projectPageJson(env: Pick<Env, "DocSync">, pageId: string): Promise<ProjectedPageJson> {
   const stub = env.DocSync.getByName(pageId);
   const snapshot = await stub.getSnapshotResponse(pageId);
   if (snapshot.kind === "missing") return createEmptyPageJson();

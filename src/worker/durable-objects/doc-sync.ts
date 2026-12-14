@@ -47,20 +47,19 @@ function chunkBuffer(buf: Uint8Array, chunkSize: number): Uint8Array[] {
   return chunks;
 }
 
-interface ChunkRow {
-  chunk_index: number;
-  data: Uint8Array;
-}
-
-function reassembleChunks(rows: ChunkRow[]): Uint8Array | null {
+function readSnapshot(db: DocSyncDb): Uint8Array | null {
+  const rows = db
+    .select({ data: docSyncSchema.snapshotChunks.data })
+    .from(docSyncSchema.snapshotChunks)
+    .orderBy(docSyncSchema.snapshotChunks.chunk_index)
+    .all();
   if (rows.length === 0) return null;
   if (rows.length === 1) return rows[0].data;
-  const sorted = [...rows].sort((a, b) => a.chunk_index - b.chunk_index);
   let totalLength = 0;
-  for (const r of sorted) totalLength += r.data.byteLength;
+  for (const row of rows) totalLength += row.data.byteLength;
   const result = new Uint8Array(totalLength);
   let offset = 0;
-  for (const row of sorted) {
+  for (const row of rows) {
     result.set(row.data, offset);
     offset += row.data.byteLength;
   }
@@ -189,12 +188,7 @@ export class DocSync extends YServer<Cloudflare.Env> {
   async onLoad(): Promise<Y.Doc | void> {
     setLevel(this.env.LOG_LEVEL);
 
-    const chunkRows = await this.doDb
-      .select({ chunk_index: docSyncSchema.snapshotChunks.chunk_index, data: docSyncSchema.snapshotChunks.data })
-      .from(docSyncSchema.snapshotChunks)
-      .orderBy(docSyncSchema.snapshotChunks.chunk_index);
-
-    const state = reassembleChunks(chunkRows);
+    const state = readSnapshot(this.doDb);
     log.debug("snapshot_loaded", { pageId: this.name, hasSnapshot: !!state });
 
     if (state) {
@@ -229,6 +223,7 @@ export class DocSync extends YServer<Cloudflare.Env> {
       dl.debug("snapshot_saved", { sizeBytes: state.byteLength, chunks: chunks.length });
     } catch (e) {
       dl.error("snapshot_save_failed", errorContext(e));
+      return;
     }
 
     // Mirror DocSync save metadata into D1 for page lists and public Sites freshness.
@@ -239,7 +234,6 @@ export class DocSync extends YServer<Cloudflare.Env> {
       dl.error("page_save_sync_failed", errorContext(e));
     }
 
-    // Derived indexing/projection must not break snapshot persistence (spec S7)
     try {
       await this.env.TASKS_QUEUE.sendBatch([
         { body: { type: "index-page", pageId: this.name } },
@@ -250,20 +244,12 @@ export class DocSync extends YServer<Cloudflare.Env> {
     }
   }
 
-  /**
-   * RPC method for Worker to extract indexable text from the persisted snapshot.
-   * Does NOT use this.document or this.name (RPC bypasses partyserver init).
-   */
+  // RPC can run before partyserver initializes the live document.
   async getIndexPayload(
     pageId: string,
     pageKind: PageKind = "doc",
   ): Promise<{ kind: "found"; title: string; bodyText: string } | { kind: "missing" }> {
-    const chunkRows = await this.doDb
-      .select({ chunk_index: docSyncSchema.snapshotChunks.chunk_index, data: docSyncSchema.snapshotChunks.data })
-      .from(docSyncSchema.snapshotChunks)
-      .orderBy(docSyncSchema.snapshotChunks.chunk_index);
-
-    const state = reassembleChunks(chunkRows);
+    const state = readSnapshot(this.doDb);
     if (!state) {
       log.debug("index_payload_missing", { pageId });
       return { kind: "missing" };

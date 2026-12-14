@@ -15,10 +15,10 @@ export type RemovePageResult = { kind: "removed" };
 export type SearchResult = { kind: "results"; items: { pageId: string; snippet: string }[] };
 export type ClearResult = { kind: "cleared" };
 
-export class WorkspaceIndexer extends DurableObject<Env> {
+export class WorkspaceIndexer extends DurableObject<Cloudflare.Env> {
   private readonly db: IndexerDb;
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     this.db = drizzle(ctx.storage, { schema: indexerSchema });
 
@@ -50,12 +50,8 @@ export class WorkspaceIndexer extends DurableObject<Env> {
   }
 
   async removePage(pageId: string): Promise<RemovePageResult> {
-    try {
-      this.db.run(sql`DELETE FROM pages_fts WHERE page_id = ${pageId}`);
-      log.debug("page_removed", { pageId });
-    } catch (e) {
-      log.error("remove_page_failed", { pageId, ...errorContext(e) });
-    }
+    this.db.run(sql`DELETE FROM pages_fts WHERE page_id = ${pageId}`);
+    log.debug("page_removed", { pageId });
     return { kind: "removed" };
   }
 
@@ -81,12 +77,8 @@ export class WorkspaceIndexer extends DurableObject<Env> {
   }
 
   async clear(): Promise<ClearResult> {
-    try {
-      this.db.run(sql`DELETE FROM pages_fts`);
-      log.info("index_cleared");
-    } catch (e) {
-      log.error("clear_failed", errorContext(e));
-    }
+    this.db.run(sql`DELETE FROM pages_fts`);
+    log.info("index_cleared");
     return { kind: "cleared" };
   }
 }
