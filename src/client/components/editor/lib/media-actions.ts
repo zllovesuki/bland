@@ -1,5 +1,6 @@
-import type { Editor, JSONContent, Range } from "@tiptap/core";
+import type { Editor, Range } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
+import { nanoid } from "nanoid";
 import { uploadFile } from "@/client/lib/uploads";
 import { toast } from "@/client/components/toast-store";
 import { MAX_UPLOAD_SIZE } from "@/shared/constants";
@@ -33,36 +34,25 @@ export function getLocalImagePreview(pendingInsertId: string | null): string | n
   return localImagePreviews.get(pendingInsertId) ?? null;
 }
 
-function setLocalImagePreview(pendingInsertId: string, blobUrl: string): void {
-  const existing = localImagePreviews.get(pendingInsertId);
-  if (existing && existing !== blobUrl) URL.revokeObjectURL(existing);
-  localImagePreviews.set(pendingInsertId, blobUrl);
-}
-
-function clearLocalImagePreview(pendingInsertId: string): void {
-  const existing = localImagePreviews.get(pendingInsertId);
-  if (!existing) return;
-  URL.revokeObjectURL(existing);
-  localImagePreviews.delete(pendingInsertId);
-}
-
-function validateImageFile(file: File): void {
-  if (!IMAGE_MIME_SET.has(file.type)) throw new Error("File type not allowed");
-  if (file.size > MAX_UPLOAD_SIZE) throw new Error("File too large (max 10MB)");
-}
-
-async function probeImageDimensions(file: File): Promise<{ naturalWidth: number; naturalHeight: number } | null> {
-  const url = URL.createObjectURL(file);
-  try {
-    return await new Promise<{ naturalWidth: number; naturalHeight: number } | null>((resolve) => {
-      const img = new Image();
-      img.onload = () => resolve({ naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight });
-      img.onerror = () => resolve(null);
-      img.src = url;
-    });
-  } finally {
-    URL.revokeObjectURL(url);
+function validateImageFile(file: File): boolean {
+  if (!IMAGE_MIME_SET.has(file.type)) {
+    toast.error("File type not allowed");
+    return false;
   }
+  if (file.size > MAX_UPLOAD_SIZE) {
+    toast.error("File too large (max 10MB)");
+    return false;
+  }
+  return true;
+}
+
+function probeImageDimensions(url: string): Promise<{ naturalWidth: number; naturalHeight: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight });
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
 }
 
 interface CreateImageFileHandlerConfigOptions {
@@ -70,13 +60,12 @@ interface CreateImageFileHandlerConfigOptions {
   getAffordance: () => EditorAffordance;
 }
 
-function findInsertedImagePos(doc: Editor["state"]["doc"], pendingInsertId: string | null): number | null {
+function findPendingImagePos(doc: Editor["state"]["doc"], pendingInsertId: string): number | null {
   let foundPos: number | null = null;
 
   doc.descendants((node, pos) => {
-    if (node.type.name !== "image") return true;
-    if (pendingInsertId !== null && node.attrs.pendingInsertId !== pendingInsertId) return true;
-    if (pendingInsertId === null && node.attrs.src !== "") return true;
+    if (foundPos !== null) return false;
+    if (node.type.name !== "image" || node.attrs.pendingInsertId !== pendingInsertId) return true;
     foundPos = pos;
     return false;
   });
@@ -109,19 +98,9 @@ export function createImageNodeTarget(editor: Editor, pos: number): ImageNodeTar
 }
 
 export function resolveImageTargetPos(editor: Editor, target: ImageNodeTarget): number | null {
-  if (target.dom?.isConnected) {
-    try {
-      const pos = editor.view.posAtDOM(target.dom, 0);
-      if (editor.state.doc.nodeAt(pos)?.type.name === "image") {
-        return pos;
-      }
-    } catch {
-      // Fall through to the last known document position.
-    }
-  }
-
   try {
-    return editor.state.doc.nodeAt(target.pos)?.type.name === "image" ? target.pos : null;
+    const pos = target.dom ? editor.view.posAtDOM(target.dom, 0) : target.pos;
+    return editor.state.doc.nodeAt(pos)?.type.name === "image" ? pos : null;
   } catch {
     return null;
   }
@@ -146,7 +125,10 @@ export function updateImageAttributesAtTarget(
   target: ImageNodeTarget,
   attrs: Record<string, unknown>,
 ): boolean {
-  const pos = resolveImageTargetPos(editor, target);
+  return updateImageAtPos(editor, resolveImageTargetPos(editor, target), attrs);
+}
+
+function updateImageAtPos(editor: Editor, pos: number | null, attrs: Record<string, unknown>): boolean {
   if (pos === null) return false;
 
   const node = editor.state.doc.nodeAt(pos);
@@ -158,20 +140,7 @@ export function updateImageAttributesAtTarget(
 }
 
 export function replaceImageSourceAtTarget(editor: Editor, target: ImageNodeTarget, src: string): boolean {
-  const pos = resolveImageTargetPos(editor, target);
-  if (pos === null) return false;
-
-  const node = editor.state.doc.nodeAt(pos);
-  if (node?.type.name !== "image") return false;
-
-  const nextAttrs: Record<string, unknown> = { ...node.attrs, src };
-  if ("pendingInsertId" in node.attrs) {
-    nextAttrs.pendingInsertId = null;
-  }
-
-  const tr = editor.state.tr.setNodeMarkup(pos, undefined, nextAttrs);
-  editor.view.dispatch(tr);
-  return true;
+  return updateImageAttributesAtTarget(editor, target, { src, pendingInsertId: null });
 }
 
 export function deleteImageAtTarget(editor: Editor, target: ImageNodeTarget): boolean {
@@ -186,126 +155,64 @@ export function deleteImageAtTarget(editor: Editor, target: ImageNodeTarget): bo
   return true;
 }
 
-function createPendingImageContent(editor: Editor): { content: JSONContent; pendingInsertId: string | null } | null {
+function insertImagePlaceholder(editor: Editor, at: Range | number, mode: "insert" | "upload") {
   if (!editor.isEditable) return null;
 
-  const imageType = editor.state.schema.nodes.image;
-  if (!imageType) return null;
+  const pendingInsertId = nanoid();
+  const content = { type: "image", attrs: { src: "", pendingInsertId } };
+  const chain = editor.chain().focus(null, { scrollIntoView: false });
+  if (typeof at === "number") chain.insertContentAt(at, content).run();
+  else chain.deleteRange(at).insertContent(content).run();
 
-  const supportsPendingInsertId = "pendingInsertId" in (imageType.spec.attrs ?? {});
-  const pendingInsertId = supportsPendingInsertId ? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` : null;
-  const content: JSONContent = {
-    type: "image",
-    attrs: pendingInsertId === null ? { src: "" } : { src: "", pendingInsertId },
-  };
-
-  return { content, pendingInsertId };
-}
-
-function finalizeInsertedImagePlaceholder(
-  editor: Editor,
-  pendingInsertId: string | null,
-): InsertedImagePlaceholder | null {
-  const insertedPos = findInsertedImagePos(editor.state.doc, pendingInsertId);
-  if (insertedPos === null) return null;
-
-  const node = editor.state.doc.nodeAt(insertedPos);
-  if (!node || node.type.name !== "image") return null;
+  const pos = findPendingImagePos(editor.state.doc, pendingInsertId);
+  if (pos === null) return null;
 
   const tr = editor.state.tr;
-  if (pendingInsertId !== null) {
-    tr.setNodeMarkup(insertedPos, undefined, { ...node.attrs, pendingInsertId: null });
-  }
-
-  const resolvedNode = tr.doc.nodeAt(insertedPos);
-  if (!resolvedNode || resolvedNode.type.name !== "image") return null;
-
-  tr.setSelection(NodeSelection.create(tr.doc, insertedPos));
-  editor.view.dispatch(tr);
+  if (mode === "insert") tr.setNodeAttribute(pos, "pendingInsertId", null);
+  const selection = NodeSelection.create(tr.doc, pos);
+  editor.view.dispatch(tr.setSelection(selection));
   editor.commands.focus(null, { scrollIntoView: false });
-
-  return {
-    target: createImageNodeTarget(editor, insertedPos),
-    nextPos: insertedPos + resolvedNode.nodeSize,
-  };
+  return { pos, nextPos: selection.to, pendingInsertId };
 }
 
 export function insertImagePlaceholderAtRange(editor: Editor, range: Range): InsertedImagePlaceholder | null {
-  const pending = createPendingImageContent(editor);
-  if (!pending) return null;
-
-  editor.chain().focus(null, { scrollIntoView: false }).deleteRange(range).insertContent(pending.content).run();
-  return finalizeInsertedImagePlaceholder(editor, pending.pendingInsertId);
+  const inserted = insertImagePlaceholder(editor, range, "insert");
+  if (!inserted) return null;
+  return { target: createImageNodeTarget(editor, inserted.pos), nextPos: inserted.nextPos };
 }
 
 export function insertImagePlaceholderAtPos(editor: Editor, pos: number): InsertedImagePlaceholder | null {
-  const pending = createPendingImageContent(editor);
-  if (!pending) return null;
-
-  editor.chain().focus(null, { scrollIntoView: false }).insertContentAt(pos, pending.content).run();
-  return finalizeInsertedImagePlaceholder(editor, pending.pendingInsertId);
-}
-
-function collectImageTargetsAtRange(editor: Editor, range: Range, fileCount: number): ImageNodeTarget[] {
-  const targets: ImageNodeTarget[] = [];
-  const first = insertImagePlaceholderAtRange(editor, range);
-  if (!first) return targets;
-
-  targets.push(first.target);
-  let insertPos = first.nextPos;
-  for (const _file of Array.from({ length: Math.max(0, fileCount - 1) })) {
-    const placeholder = insertImagePlaceholderAtPos(editor, insertPos);
-    if (!placeholder) break;
-    targets.push(placeholder.target);
-    insertPos = placeholder.nextPos;
-  }
-
-  return targets;
-}
-
-function collectImageTargetsAtPos(editor: Editor, pos: number, fileCount: number): ImageNodeTarget[] {
-  const targets: ImageNodeTarget[] = [];
-  let insertPos = pos;
-
-  for (const _file of Array.from({ length: fileCount })) {
-    const placeholder = insertImagePlaceholderAtPos(editor, insertPos);
-    if (!placeholder) break;
-    targets.push(placeholder.target);
-    insertPos = placeholder.nextPos;
-  }
-
-  return targets;
-}
-
-async function uploadFilesAtTargets(editor: Editor, ctx: UploadContext, files: File[], targets: ImageNodeTarget[]) {
-  for (const [index, file] of files.entries()) {
-    const target = targets[index];
-    if (!target) break;
-    await uploadAndReplaceImageAtTarget(editor, ctx, file, target);
-  }
+  const inserted = insertImagePlaceholder(editor, pos, "insert");
+  if (!inserted) return null;
+  return { target: createImageNodeTarget(editor, inserted.pos), nextPos: inserted.nextPos };
 }
 
 export function createImageFileHandlerConfig({ getRuntime, getAffordance }: CreateImageFileHandlerConfigOptions) {
+  async function insertFiles(editor: Editor, files: File[], at: Range | number) {
+    const runtime = getRuntime();
+    if (!editor.isEditable || !getAffordance().canInsertImages || !runtime.workspaceId) return;
+
+    // Reserve every placeholder before the first await. Edits can move or remove
+    // queued images while earlier files upload.
+    const pending: { file: File; pendingInsertId: string }[] = [];
+    for (const file of files) {
+      if (!validateImageFile(file)) continue;
+      const inserted = insertImagePlaceholder(editor, at, "upload");
+      if (!inserted) break;
+      pending.push({ file, pendingInsertId: inserted.pendingInsertId });
+      at = inserted.nextPos;
+    }
+
+    for (const { file, pendingInsertId } of pending) {
+      if (findPendingImagePos(editor.state.doc, pendingInsertId) === null) continue;
+      await uploadPendingImage(editor, runtime, file, pendingInsertId);
+    }
+  }
+
   return {
     allowedMimeTypes: IMAGE_MIME_TYPES,
-    onPaste: (editor: Editor, files: File[]) => {
-      const runtime = getRuntime();
-      if (!editor.isEditable || !getAffordance().canInsertImages || !runtime.workspaceId || files.length === 0) return;
-
-      const targets = collectImageTargetsAtRange(editor, editor.state.selection, files.length);
-      if (targets.length === 0) return;
-
-      void uploadFilesAtTargets(editor, runtimeToUploadContext(runtime), files, targets);
-    },
-    onDrop: (editor: Editor, files: File[], pos: number) => {
-      const runtime = getRuntime();
-      if (!editor.isEditable || !getAffordance().canInsertImages || !runtime.workspaceId || files.length === 0) return;
-
-      const targets = collectImageTargetsAtPos(editor, pos, files.length);
-      if (targets.length === 0) return;
-
-      void uploadFilesAtTargets(editor, runtimeToUploadContext(runtime), files, targets);
-    },
+    onPaste: (editor: Editor, files: File[]) => insertFiles(editor, files, editor.state.selection),
+    onDrop: (editor: Editor, files: File[], pos: number) => insertFiles(editor, files, pos),
   };
 }
 
@@ -315,49 +222,46 @@ export async function uploadAndReplaceImageAtTarget(
   file: File,
   target: ImageNodeTarget,
 ): Promise<boolean> {
+  if (!ctx.workspaceId || !validateImageFile(file)) return false;
+
+  const pendingInsertId = nanoid();
+  if (!updateImageAttributesAtTarget(editor, target, { pendingInsertId })) {
+    toast.error(IMAGE_TARGET_MISSING_MESSAGE);
+    return false;
+  }
+  return uploadPendingImage(editor, ctx, file, pendingInsertId);
+}
+
+async function uploadPendingImage(
+  editor: Editor,
+  ctx: UploadContext,
+  file: File,
+  pendingInsertId: string,
+): Promise<boolean> {
   if (!ctx.workspaceId) return false;
-  if (resolveImageTargetPos(editor, target) === null) {
-    toast.error(IMAGE_TARGET_MISSING_MESSAGE);
-    return false;
-  }
-
+  const currentPos = () => findPendingImagePos(editor.state.doc, pendingInsertId);
   try {
-    validateImageFile(file);
-  } catch (e) {
-    toast.error(e instanceof Error ? e.message : "Upload failed");
-    return false;
-  }
-
-  const pendingInsertId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const markerSet = updateImageAttributesAtTarget(editor, target, { pendingInsertId });
-  if (!markerSet) {
-    toast.error(IMAGE_TARGET_MISSING_MESSAGE);
-    return false;
-  }
-
-  setLocalImagePreview(pendingInsertId, URL.createObjectURL(file));
-
-  try {
-    const dims = await probeImageDimensions(file);
-    if (dims) {
-      updateImageAttributesAtTarget(editor, target, {
-        naturalWidth: dims.naturalWidth,
-        naturalHeight: dims.naturalHeight,
-      });
+    const url = URL.createObjectURL(file);
+    localImagePreviews.set(pendingInsertId, url);
+    const dims = await probeImageDimensions(url);
+    const pos = currentPos();
+    if (pos === null) return false;
+    // A replacement keeps its original dimensions until the new source is ready.
+    if (dims && !editor.state.doc.nodeAt(pos)?.attrs.src) {
+      updateImageAtPos(editor, pos, dims);
     }
 
     const src = await uploadFile(ctx.workspaceId, file, ctx.pageId, ctx.shareToken);
-    if (!replaceImageSourceAtTarget(editor, target, src)) {
-      toast.error(IMAGE_TARGET_MISSING_MESSAGE);
-      return false;
-    }
-    return true;
+    return updateImageAtPos(editor, currentPos(), { ...dims, src, pendingInsertId: null });
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : "Upload failed");
-    updateImageAttributesAtTarget(editor, target, { pendingInsertId: null });
+    if (updateImageAtPos(editor, currentPos(), { pendingInsertId: null })) {
+      toast.error(e instanceof Error ? e.message : "Upload failed");
+    }
     return false;
   } finally {
-    clearLocalImagePreview(pendingInsertId);
+    const url = localImagePreviews.get(pendingInsertId);
+    localImagePreviews.delete(pendingInsertId);
+    if (url) URL.revokeObjectURL(url);
   }
 }
 
