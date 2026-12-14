@@ -1,56 +1,40 @@
 # Sites cache performance research
 
-Date: 2026-05-19
+## Decision implemented on 2026-05-19
 
-This note records a read-only research pass on Bland Sites caching, cache purge
-behavior, and whether `caches.default` would materially improve the current
-Sites HTML cache path.
+For public page HTML, the [Sites router](../src/worker/sites/router.ts)
+checks the named `sites:v1` cache before querying D1. The
+[cache key](../src/worker/sites/cache.ts) uses the scheme, host, and pathname
+and drops visitor query parameters. The middleware may create a D1 session
+on a hit, but the hit requires no D1 queries.
 
-## Summary
+- Only successful page HTML enters this cache. Redirects and 404s stay uncached.
+- The internal TTL is **300 seconds**. After an archive or unpublish, a
+  cached page can remain public until its entry expires. Visitors receive
+  `Cache-Control: public, max-age=0, must-revalidate`.
+- Internal responses carry `sites-html`, `site:<workspaceId>`,
+  `page:<pageId>`, and `root:<publishedRootId>` cache tags. The Worker
+  does not issue purge-by-tag calls.
+- Public assets follow a separate path. The Worker checks publication and
+  page reachability in D1, plus ownership for uploads, before reading R2.
 
-Bland Sites currently resolves D1 before reading the Worker Cache API entry for
-public HTML. This is correct for immediate fail-closed behavior, but it prevents
-true HTML cache hits that bypass D1 entirely.
+The [dispatch tests](../tests/worker/sites/dispatch.workers.test.ts) cover
+cached HTML after unpublish. The [asset tests](../tests/worker/sites/asset-gate.workers.test.ts)
+cover access checks on asset requests.
 
-If Bland can accept bounded public-site staleness, the strongest performance
-option is a short-TTL, request-keyed HTML cache checked before D1, plus
-best-effort global purge by cache tag. Keep D1-first behavior for surfaces where
-immediate unpublish or asset revocation is still a hard requirement.
+## Historical research from 2026-05-19
 
-Do not switch the current Sites HTML cache from `caches.open("sites:v1")` to
-`caches.default` as a performance change. In this code path, the measured
-latency is dominated by D1-first site/page resolution; the Cache API read itself
-is already cheap, and `caches.default` would not change cache locality, Tiered
-Cache behavior, invalidation semantics, or the need to run the D1 resolver
-before the current revision-keyed cache lookup.
+The previous cache key depended on a revision computed from D1 metadata.
+Even a warm hit required site and page lookups. Changing the key allowed
+the Worker to skip those queries. Switching from `caches.open("sites:v1")`
+to `caches.default` would have left that cost in place.
 
-## Current code path
-
-Relevant live files:
-
-- `src/worker/lib/http-entry.ts`: Sites host dispatch runs before API, uploads,
-  assets, and SPA shell routing.
-- `src/worker/sites/router.ts`: Sites create a D1 session with
-  `first-unconstrained`, resolve the site/page, then call the HTML cache path.
-- `src/worker/lib/published-pages.ts`: `resolvePublishedSitePage` checks
-  `workspace_sites`, target page metadata, archived state, document kind, and
-  nearest published root.
-- `src/worker/sites/cache.ts`: `getSitesCache()` currently uses
-  `caches.open("sites:v1")`; the cache key includes a render dependency
-  revision derived from D1-resolved site/page fields.
-- `tests/worker/sites/dispatch.workers.test.ts`: the test named
-  "D1 runs before cache: unpublishing 404s the next request despite a prior
-  cache hit" locks in the current fail-closed contract.
-
-Because the current HTML cache key depends on D1-derived data, the cache cannot
-be checked before D1 without a new key shape.
-
-## Production validation
+### Production measurements before the change
 
 Target checked: `https://hi.bland.site/`.
 
 Lighthouse was run read-only with local Lighthouse 13.3.0 and Playwright
-Chromium. The JSON report was written to `/tmp/hi-bland-lighthouse.json`.
+Chromium.
 
 Scores and metrics:
 
@@ -72,7 +56,7 @@ CSS/fonts, and about 34 KiB of unused JS.
 
 Repeated header checks on `https://hi.bland.site/` showed the same ETag and no
 `cf-cache-status` on the HTML response. The `server-timing` values showed the
-current D1-before-cache path clearly:
+previous D1-before-cache path:
 
 ```text
 cache-control: public, max-age=0, must-revalidate
@@ -88,7 +72,7 @@ server-timing: site_page_lookup;dur=48.0,cache_read;dur=3.0,cache_write;desc="sk
 
 Interpretation:
 
-- A warm HTML body cache hit still pays `site_page_lookup`.
+- A warm HTML body cache hit still paid `site_page_lookup`.
 - The cache hit itself is cheap, commonly single-digit milliseconds in this
   sample.
 - The first sampled request missed the HTML cache in that data center and paid
@@ -97,7 +81,7 @@ Interpretation:
 - The visible issue is initial document latency. Payload size is not the main
   problem.
 
-## Cloudflare findings
+### Cloudflare findings at the time
 
 The following points were verified against Cloudflare documentation on
 2026-05-19.
@@ -106,7 +90,7 @@ The following points were verified against Cloudflare documentation on
   responses, but a Worker must explicitly call `cache.match()` or `cache.put()`.
 - `caches.default` is synchronous and points at the default cache namespace.
   `caches.open(name)` is asynchronous and opens a named namespace.
-- Within the current D1-first Sites path, switching from
+- Within the previous D1-first Sites path, switching from
   `caches.open("sites:v1")` to `caches.default` would only avoid opening the
   named namespace. It would not remove `site_page_lookup`, which is the visible
   warm-hit cost in the production sample.
@@ -121,14 +105,14 @@ The following points were verified against Cloudflare documentation on
   methods `cache.match()` and `cache.put()`.
 - CDN/fetch caching can use `stale-while-revalidate`, and Cloudflare now serves
   that revalidation asynchronously for Free, Pro, and Business zones. This does
-  not apply to the current Worker Cache API path.
+  not apply to the Worker Cache API path.
 - Cache-tag purge is the best fit for generated Sites HTML. Cloudflare strips
   `Cache-Tag` before responses reach visitors.
 - Purge by URL is not reliable for Cache API entries that use a Worker-created
   custom cache key. Purge by tag, host, prefix, or purge everything are the
   relevant global options.
 - D1 read replication can lower read latency if the database has replicas
-  enabled and code uses the Sessions API. Bland Sites already uses
+  enabled and code uses the Sessions API. bland Sites used
   `first-unconstrained`, which is the appropriate relaxed read constraint if
   the public Sites path tolerates replica lag.
 
@@ -143,179 +127,24 @@ Useful source URLs:
 - https://developers.cloudflare.com/cache/concepts/revalidation/
 - https://developers.cloudflare.com/d1/best-practices/read-replication/
 
-## Option A: keep D1-first
+### Alternatives considered
 
-This keeps the current security and publication semantics:
+**Keep D1 first for every request.** This let publication, archive, slug,
+and home page changes take effect on the next lookup. It also kept
+`site_page_lookup` on every warm HTML hit. In the sample above that
+lookup took roughly 40–250 ms, versus 3–14 ms for the cache read.
 
-- Unpublish, archive, move out of a published tree, slug change, and home page
-  change can take effect on the next request.
-- Cached HTML is only a body cache, not an authorization or reachability cache.
-- Stale R2 and Cache API entries are harmless as long as D1 still gates them.
+**Check HTML before D1.** A URL-based key avoids the lookup on warm hits.
+The tradeoff is a window in which visitors can still see old content,
+including page titles, covers, and mention metadata. Each data center
+still pays for its first cache miss.
 
-Performance work under this option:
+**Purge by tag on changes.** Cache tags allow invalidation across URLs
+without enumerating pages. The implementation kept the tags and chose
+a fixed expiry to bound the lifetime of each HTML entry. Publication
+changes therefore need no global purge request.
 
-- Keep `caches.open("sites:v1")`; the named namespace makes Sites cache
-  ownership explicit and gives a simple namespace/version escape hatch.
-- Verify D1 read replication is enabled for `bland-prod`.
-- Add production metrics for `site_page_lookup`, `cache_read`, total
-  `server-timing`, and full TTFB by colo or region.
-- Consider optimizing the published-page resolver only if measured p95/p99 D1
-  lookup time is high.
-
-This option is the safest default.
-
-## Option B: HTML cache before D1
-
-This changes the public Sites contract to allow bounded stale HTML.
-
-Shape:
-
-1. Build a request cache key from normalized `scheme + host + pathname`.
-2. Drop visitor query params.
-3. Check the cache before creating a D1 session.
-4. On hit, return cached HTML immediately.
-5. On miss, run today's D1 resolver and render path.
-6. Cache only 200 HTML responses.
-7. Store with a short internal TTL, for example 60 to 300 seconds.
-8. Add cache tags such as `site:<workspaceId>`, `page:<pageId>`,
-   `root:<publishedRootId>`, and `sites-html`.
-9. On publish, unpublish, archive, move, slug change, home page change, and
-   document save, call Cloudflare purge-by-tag in `ctx.waitUntil()`.
-10. Treat TTL as the correctness backstop when purge fails or is delayed.
-
-Benefits:
-
-- Warm HTML hits can skip D1 entirely.
-- The current production sample suggests this can remove roughly 40 to 250 ms
-  from common warm responses, and more from cold or distant D1 paths.
-- Purge tags give broad invalidation without trying to enumerate every URL.
-
-Tradeoffs:
-
-- A page can remain public until purge lands or TTL expires.
-- HTML can show old title, icon, cover, mention reachability, or old body for
-  the stale window.
-- The first request in each data center still misses because Cache API storage
-  is local.
-- This still does not get Tiered Cache or Cache API stale-while-revalidate.
-
-Recommended guardrails:
-
-- Start with HTML only. Do not pre-D1-cache public assets in the same change.
-- Keep 404s and redirects uncached or extremely short-lived.
-- Keep browser-facing `Cache-Control` conservative unless product explicitly
-  wants browser-level staleness.
-- Add tests that replace the current immediate-unpublish expectation with the
-  new bounded-staleness contract only if product accepts that contract.
-
-## Asset cache note
-
-Pre-D1 caching for `/_assets/<pageId>/<uploadId>` is riskier than HTML because
-it can expose an uploaded image after unpublish or archive until purge or TTL.
-If Bland accepts that later, tag asset responses with `site:<workspaceId>`,
-`page:<pageId>`, and `upload:<uploadId>`, and use a short TTL. Keep it separate
-from the HTML cache change.
-
-## Decision: keep `caches.open("sites:v1")`
-
-`caches.default` is not recommended for Sites right now.
-
-Reasons:
-
-- The current cache lookup happens after D1 site/page resolution and after the
-  HTML revision is computed from D1-derived fields.
-- Warm production responses showed `site_page_lookup` as the dominant remaining
-  cost, while `cache_read` was commonly single-digit milliseconds.
-- `caches.default` still uses Worker Cache API storage, so it remains per data
-  center and still does not use Tiered Cache.
-- The named `sites:v1` cache makes ownership explicit and leaves room for
-  versioned cache separation without changing cache-key shape.
-- `caches.default` has extra TypeScript friction outside the Worker-only config
-  because DOM `CacheStorage` does not include Cloudflare's `default` property.
-
-If future measurements show that `caches.open("sites:v1")` itself is material,
-revisit this with a targeted benchmark. Do not make the change as part of the
-Sites latency work without measurement.
-
-## TypeScript note if `caches.default` is revisited
-
-The generated Worker types live in `worker-configuration.d.ts`, not directly in
-`@cloudflare/workers-types`.
-
-Targeted inspection found:
-
-```text
-worker-configuration.d.ts:444 declares `const caches: CacheStorage`
-worker-configuration.d.ts:1022 declares `abstract class CacheStorage`
-worker-configuration.d.ts:1029 declares `readonly default: Cache`
-```
-
-Current project configs are split by runtime:
-
-- `tsconfig.worker.json` uses `lib: ["ES2022"]` plus
-  `worker-configuration.d.ts`, so direct `caches.default` compiles in Worker
-  source.
-- `tsconfig.client.json` and `tests/tsconfig.client.json` include DOM libs. The
-  standard DOM `CacheStorage` type does not have Cloudflare's `default`
-  property.
-- `tests/tsconfig.worker.json` keeps Worker, Sites static rendering, and shared
-  tests on the Worker no-DOM type surface so Worker modules imported by tests
-  see Cloudflare's `CacheStorage`.
-
-An in-memory TypeScript check against the current configs showed:
-
-```text
-tsconfig.worker.json:
-caches.default: compiles
-globalThis.caches.default: TS2339 Property 'caches' does not exist on type 'typeof globalThis'
-
-tests/tsconfig.client.json:
-caches.default: TS2339 Property 'default' does not exist on type 'CacheStorage'
-globalThis.caches.default: TS2339 Property 'default' does not exist on type 'CacheStorage'
-```
-
-The test config used to matter because a single DOM-enabled test tsconfig
-imported Worker modules, so a direct `caches.default` in
-`src/worker/sites/cache.ts` could pass Worker typecheck while failing test
-typecheck. Worker/Sites tests now use `tests/tsconfig.worker.json`, but if this
-change is ever revisited, a local cast would keep the Cloudflare-only assumption
-explicit if this code is imported from a DOM-enabled test. This shape compiles
-cleanly across both configs:
-
-```ts
-type CloudflareCacheStorage = CacheStorage & { readonly default: Cache };
-
-export function getDefaultSitesCache(): Cache {
-  return (caches as CloudflareCacheStorage).default;
-}
-```
-
-Do not edit `worker-configuration.d.ts`; it is generated. Do not add a global
-augmentation unless more files need `caches.default`.
-
-## Recommendation
-
-First verify whether D1 read replication is enabled and collect production
-histograms for `site_page_lookup`, `cache_read`, total Worker time, and full
-TTFB. The Lighthouse run and repeated headers show good page scores but variable
-document latency.
-
-Keep the current named Cache API namespace: `caches.open("sites:v1")`.
-
-If the product accepts stale public HTML, implement Option B for HTML only:
-request-keyed Cache API before D1, short TTL, cache tags, purge in background,
-and no pre-D1 asset caching in the first pass.
-
-## Implementation note: Option B without explicit purge
-
-The 2026-05-19 implementation uses the Option B request-keyed HTML cache path
-with a fixed 300 second internal TTL, but intentionally defers explicit
-Cloudflare purge-by-tag calls. Internal cached HTML responses still carry
-`Cache-Tag` values (`sites-html`, `site:<workspaceId>`, `page:<pageId>`, and
-`root:<publishedRootId>`) so purge can be added later without changing the cache
-entry shape.
-
-This means TTL is the correctness boundary for public HTML staleness. The
-subdomain middleware may still create a D1 session before route handling, but
-the HTML cache-hit path must not invoke D1 methods. Public assets remain D1-first
-and are not part of the pre-D1 HTML cache change.
+**Switch to `caches.default`.** Both namespaces use the same per-data-center
+Cache API. Keeping `sites:v1` isolates Sites entries and supports versioning.
+The named cache also works with both the Worker and DOM TypeScript declarations.
+Cloudflare's `default` property is absent from the DOM `CacheStorage` type.

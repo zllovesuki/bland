@@ -92,8 +92,8 @@ making it the default.
 
 - Core architecture is stable: React SPA, Cloudflare Worker API, D1, Durable
   Objects for document sync and search indexing, R2 for uploads, the `SITES`
-  R2 bucket plus Cache API for derived Sites artifacts, and Queues for derived
-  search indexing.
+  R2 bucket plus Cache API for derived Sites artifacts, and Queues for search
+  indexing, Sites generation, and cleanup.
 - D1 is authoritative for relational metadata and control-plane state: users,
   workspaces, memberships, invites, shares, upload metadata, publication state,
   and Worker-readable page metadata projections.
@@ -120,7 +120,7 @@ making it the default.
   cross-page reuse is a known limitation. Page-scoped reads are Worker-gated by
   member auth or share-token page access; workspace-scoped reads are currently
   authenticated-cookie gated.
-- The `SITES` bucket stores derived public page JSON artifacts. Public HTML is
+- The `SITES` bucket stores derived page JSON and cover images. Public HTML is
   rendered by the Worker and cached in Cache API. Access control and public
   reachability must remain D1-backed.
 - The Worker orchestrates cross-runtime calls. Keep boundaries to a single hop
@@ -246,15 +246,13 @@ making it the default.
 - Public Sites HTML may serve request-keyed Cache API hits before D1 and can be
   stale for the bounded internal TTL documented in
   `docs/sites-cache-performance-research.md`. Do not cache redirects or 404s.
-- Public Sites assets remain D1-first: gate by the requested page, upload
-  ownership, site publication, and published-set reachability before R2 reads.
+- Before reading public Sites assets from R2, verify site publication, requested
+  page reachability, and any upload's ownership in D1. Return 404 if a check
+  fails to avoid revealing whether the asset exists.
 - Sites rendering uses the Worker-safe editor schema and Sites static renderer,
   never client editor modules.
 - Sites mention rendering must pre-resolve mentions for the current published
   set and redact unreachable `pageId`s before emitting public HTML.
-- Public Sites assets are gated by the requested page, upload ownership, site
-  publication, and published-set reachability. Use 404 for failed public asset
-  gates to avoid existence leaks.
 - Queue messages for search indexing should stay small, normally `pageId`.
   Consumers can race D1 visibility and should retry expected not-yet-visible
   rows.
@@ -305,8 +303,8 @@ explicitly calls for them.
   Acceptable at current scale.
 - Replacing or deleting document images leaves orphaned R2 blobs. Cleanup is
   deferred to a future explicit GC feature.
-- Workspace deletion does not proactively clear every DocSync Durable Object;
-  rely on eventual eviction unless the task is specifically about cleanup.
+- Workspace deletion leaves DocSync snapshots in Durable Object SQLite.
+  Eviction releases memory and preserves stored data. Snapshot cleanup is deferred.
 - The default Playwright harness reuses one baseline tessera-bound `bland`
   workspace; specs that depend on a short or empty tree should create isolated
   workspaces.
@@ -314,7 +312,5 @@ explicitly calls for them.
   bullet lists only; richer structure is deferred.
 - Refresh token rotation is deferred; the `bland_refresh` JWT is reused until
   expiry.
-- Stage 1 keeps `users.password_hash` with `PASSWORD_DISABLED_SENTINEL` for
-  tessera-bound accounts; dropping the column is deferred to Stage 2.
 - RP-initiated tessera logout is deferred; `/auth/logout` clears only bland
   session cookies.

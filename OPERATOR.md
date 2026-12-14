@@ -1,15 +1,6 @@
 # OPERATOR.md
 
-This document is the operator runbook for `bland` v1 as it exists in the live repo today.
-
-When this file conflicts with older docs, the source tree wins.
-
-## Purpose
-
-- Deploy the production Worker safely.
-- Verify the core user flows after deploy.
-- Triage incidents against the current Cloudflare topology.
-- Be explicit about current operational gaps instead of inventing recovery paths that do not exist in the repo.
+Use this runbook to deploy `bland`, verify core flows, and diagnose production incidents.
 
 ## Production Topology
 
@@ -18,10 +9,12 @@ Current production runtime from `wrangler.jsonc`:
 | Component       | Current value                                               |
 | --------------- | ----------------------------------------------------------- |
 | Worker name     | `bland`                                                     |
-| Domain          | `https://bland.tools`                                       |
+| App domains     | `bland.tools`, `docs.limic.dev`                             |
+| Sites domains   | `bland.site`, `*.bland.site`                                |
 | D1              | `bland-prod`                                                |
 | R2              | `bland-uploads`, `bland-sites`                              |
-| Queue           | `bland-tasks`                                               |
+| Queue           | `bland-tasks` (binding `TASKS_QUEUE`)                       |
+| Images          | `IMAGES` for uploaded Sites covers                          |
 | Durable Objects | `DocSync`, `WorkspaceIndexer`                               |
 | Workers AI      | binding `AI`, default model `@cf/google/gemma-4-26b-a4b-it` |
 | Rate limits     | `RL_AUTH`, `RL_API`, `RL_AI`                                |
@@ -30,9 +23,9 @@ Current production runtime from `wrangler.jsonc`:
 Request routing in the live Worker:
 
 - Requests for the configured public Sites domain dispatch to the Sites router before `/api`, `/uploads`, assets, and the SPA shell.
-- `GET /api/v1/*` and `/uploads/*` go through the Hono app.
+- `/api/v1/*` and `/uploads/*` go through the Hono app.
 - `/parties/*` goes through PartyServer / `DocSync`.
-- AI requests `POST /api/v1/workspaces/:wid/pages/:id/{rewrite,generate,summarize,ask}` go through the Hono app, gated by `RL_AI` and member-only entitlements, and stream SSE back to the client.
+- AI requests under `POST /api/v1/workspaces/:wid/pages/:id/` require member entitlements and pass through `RL_AI`. `summarize` returns JSON. `rewrite`, `generate`, and `ask` stream server-sent events (SSE).
 - Document navigations are Worker-first SPA shell responses from `ASSETS`.
 - Direct asset requests are served from `ASSETS`.
 
@@ -42,7 +35,7 @@ Request routing in the live Worker:
 - `DocSync` DO-local SQLite is authoritative for persisted Yjs document snapshots.
 - `WorkspaceIndexer` DO-local SQLite is authoritative for the derived FTS index.
 - R2 stores upload blobs and derived public Sites artifacts. It is not an authorization store.
-- The search queue carries derived `index-page` work only. Lost queue messages can stale search, but they do not lose source-of-truth data.
+- [Queue delivery](#queue-delivery-incident) updates search and Sites artifacts. D1 metadata and DocSync snapshots persist independently.
 - D1 read-after-write across requests depends on bookmark propagation via `x-bland-d1-bookmark`.
 
 ## Required Runtime Config
@@ -83,7 +76,7 @@ Use this section when standing up `bland` in a fresh Cloudflare account. Skip it
 
 ### 2. Create the bindings
 
-`wrangler.jsonc` references bindings by name but does not create them. Create each one before the first deploy.
+Before the first deploy, create the D1 database, both R2 buckets, and the queue named in `wrangler.jsonc`.
 
 D1:
 
@@ -133,32 +126,18 @@ npx wrangler secret put SENTRY_DSN       # optional; leave unset to disable clie
 Notes:
 
 - `LOG_LEVEL`, `ALLOWED_ORIGINS`, `PUBLISHED_SITE_DOMAIN`, and `TESSERA_OIDC_ISSUER` are already in `wrangler.jsonc` vars. Change them there if needed and redeploy.
-- `JWT_SECRET` must never be logged or committed. Rotate by setting a new value and redeploying; all existing access tokens become invalid and clients re-authenticate via the refresh cookie flow.
+- Keep `JWT_SECRET` out of logs and source control. Rotating it invalidates both access and refresh tokens signed with the previous key. Users must sign in through tessera again.
 - If upgrading a password-era deployment, follow [MIGRATION-OIDC.md](MIGRATION-OIDC.md) before applying the password-column closure migration.
 
 ### 5. Attach the custom domain
 
-`wrangler.jsonc` registers `bland.tools` as a custom domain route. Point the zone's DNS at Cloudflare and let the first deploy bind the route, or pre-create the custom domain in the Workers dashboard. Update the `routes[0].pattern` and `ALLOWED_ORIGINS` if deploying under a different hostname.
+Review all `routes` in `wrangler.jsonc`. Replace or remove app and Sites hostnames for zones you don't control. Match app domains to `ALLOWED_ORIGINS` and registered tessera redirects. Set `PUBLISHED_SITE_DOMAIN` to the Sites apex, or leave it empty to disable Sites.
 
-### 6. Apply remote D1 migrations
+### 6. First deploy
 
-Run migrations against the production D1 before the first deploy so the initial deploy starts against a populated schema:
+Follow the [Deploy Runbook](#deploy-runbook). The deploy script applies remote D1 migrations before building and deploying the Worker.
 
-```bash
-npm run db:migrate:remote
-```
-
-`npm run deploy` re-runs this every time, so later deploys don't need a separate migration step.
-
-### 7. First deploy
-
-```bash
-npm run deploy
-```
-
-This applies remote migrations, builds the Worker, and deploys. The first deploy also creates the Durable Object namespaces and rate-limit bindings declared in `wrangler.jsonc`.
-
-### 8. Bootstrap the first user
+### 7. Bootstrap the first user
 
 `bland` authenticates through tessera. After the first deploy, sign in through tessera with a verified account:
 
@@ -168,13 +147,13 @@ This applies remote migrations, builds the Worker, and deploys. The first deploy
 
 bland will create the user, default workspace, and owner membership from the valid tessera `sub`. Then issue invites to everyone else from workspace settings.
 
-### 9. Post-setup smoke check
+### 8. Post-setup smoke check
 
 Run the [Post-Deploy Smoke Checks](#post-deploy-smoke-checks) below to confirm auth, collaboration, sharing, uploads, and search are all live.
 
 ## Deploy Runbook
 
-There is no separate staging Wrangler environment configured in the live repo today. The default config is the production target.
+The default Wrangler config targets production. For a password-era deployment, follow [MIGRATION-OIDC.md](MIGRATION-OIDC.md) before applying remote migrations.
 
 ### Preflight
 
@@ -182,6 +161,7 @@ Run these from repo root before deployment:
 
 ```bash
 npm ci --ignore-scripts
+npm run types:generate
 npm run typecheck
 npm test
 npm run build
@@ -193,31 +173,15 @@ npm run build
 npm run deploy
 ```
 
-Current behavior:
-
-- `npm run deploy` runs `npm run db:migrate:remote`
-- then `npm run build`
-- then `wrangler deploy`
-
 ### Manual split deploy
 
-Use this if you want the migration and deploy steps separated:
+To run the same steps separately, use the following sequence.
 
 ```bash
 npm run db:migrate:remote
 npm run build
 npx wrangler deploy
 ```
-
-### Local-only migration
-
-For local development only:
-
-```bash
-npm run db:migrate:local
-```
-
-Do not use `db:migrate:local` as part of production deployment.
 
 ## Post-Deploy Smoke Checks
 
@@ -233,7 +197,7 @@ Run these checks immediately after production deploy:
 8. Edit page text, wait for queue-driven indexing, and verify the page appears in workspace search.
 9. On a page with content, select text and run an AI rewrite (e.g. Proofread) from the formatting toolbar; confirm the suggestion streams in and accept/reject works.
 10. Trigger a slash-menu AI generation (e.g. `/continue`) and confirm streaming insertion at the cursor.
-11. Open the page summarize sheet and confirm a summary streams in. Ask one follow-up question and confirm the answer streams.
+11. Open the page summary sheet and confirm the summary appears. Ask one follow-up question and confirm the answer streams.
 12. Confirm AI actions are not exposed on the share-link surface (`/s/:token`).
 
 Important:
@@ -272,7 +236,7 @@ High-signal Worker and DO events in the live source tree:
 - `message_failed`
 - `queue_send_failed`
 - `snapshot_save_failed`
-- `title_sync_failed`
+- `page_save_sync_failed`
 - `index_page_failed`
 - `search_failed`
 - `workspace_indexer_clear_failed`
@@ -282,8 +246,7 @@ High-signal Worker and DO events in the live source tree:
 - `oidc_start`, `oidc_callback_success`
 - `discovery_failed`, `oidc_token_exchange_failed`
 - `access_denied`
-- `share_access_denied`
-- `ai_request`, `ai_response` — every AI call emits a paired request/response log with action, surface, page access, duration, and outcome
+- `ai_request`, `ai_response` — inspect the action, surface, and page access on requests, then duration and outcome on responses
 - `ai_denied` — entitlement gate refused an AI call (e.g. share-surface user attempting rewrite)
 - `summarize_failed`, `ai_chat_failed`, `ai_chat_stream_failed`, `ai_client_misconfigured` — backend-side AI failures
 
@@ -299,13 +262,15 @@ High-signal client capture sources:
 - `react.root-uncaught`
 - `page.load`
 - `shared-page.resolve`
-- `shared-page.active-page-load`
+- `shared-page.load`
 
 ## Incident Runbooks
 
 ### Roll back the Worker deployment
 
-List recent deployments:
+Rollback changes Worker code and leaves D1, Durable Object SQLite, and R2 data in place. Choose a version compatible with the deployed schema. After D1 migration `0005`, see [OIDC rollback constraints](MIGRATION-OIDC.md#rollback-posture) before considering password-era code.
+
+List recent deployments and select a compatible version.
 
 ```bash
 npx wrangler deployments list
@@ -316,8 +281,6 @@ Rollback:
 ```bash
 npx wrangler rollback <version-id> --name bland --message "rollback reason"
 ```
-
-This rolls back Worker code, not D1 data, DO-local SQLite state, or R2 objects.
 
 ### Restore D1 metadata with Time Travel
 
@@ -341,35 +304,13 @@ Notes:
 
 ### Search is stale or missing results
 
-Current state:
-
-- Search is a derived projection owned by `WorkspaceIndexer`.
-- There is no bulk rebuild script checked into this repo today.
-- There is no DLQ configured for `bland-tasks`.
-
-What you can do now:
-
-- Inspect queue metadata with `npx wrangler queues info bland-tasks`.
-- Tail logs and look for `message_failed`, `fts_indexed`, `fts_removed`, `index_page_failed`, and `search_failed`.
-- Re-save an affected page to enqueue a fresh `index-page` message.
-- Archive and restore an affected page to force removal/re-index behavior if appropriate.
-
-What you cannot do today:
-
-- Run a repo-supported full workspace search rebuild.
+Check [queue delivery](#queue-delivery-incident) and look for `index_page_failed` or `search_failed`. Once delivery is healthy, re-save an affected page to enqueue `index-page` and confirm `fts_indexed`. There is no bulk rebuild script.
 
 ### Document content incident
 
-Current state:
+Check for `snapshot_save_failed`. When a snapshot write fails, DocSync leaves the previous snapshot in place and skips the D1 update and both queue jobs for that save. There is no automatic retry. The next successful save writes the full live document.
 
-- Persisted document content lives in `DocSync` DO-local SQLite, not in D1.
-- There is no repo-local bulk export, bulk restore, or replay script for DocSync state.
-
-Operational guidance:
-
-- Treat this as a Durable Object storage incident, not a D1 incident.
-- Use Cloudflare Durable Object SQLite recovery tooling/support outside this repo as applicable.
-- Do not assume a D1 restore repairs document content.
+For missing persisted content, use Cloudflare Durable Object SQLite recovery tooling or support. The repo has no bulk export, restore, or replay script for DocSync snapshots.
 
 ### Upload or R2 incident
 
@@ -392,21 +333,27 @@ Current state:
 
 - AI is a Worker-side feature backed by the Workers AI binding by default. There is no D1 or DO state for AI; failures are request-scoped.
 - Per-user rate limit is `RL_AI` at 30/min.
-- AI is member-only. Share-link surfaces never see AI affordances and the routes refuse them with `ai_denied`.
+- AI is member-only. An entitlement denial logs `ai_denied` and returns HTTP 403 with `ai_not_entitled`.
 
 Triage steps:
 
-- Tail logs and look for `ai_response` `outcome=error` paired with the relevant `errorCode` (`ai_chat_failed`, `ai_chat_stream_failed`, `ai_summarize_failed`, `ai_misconfigured`, `ai_backend_failed`, `rate_limited`, `page_empty`).
+- Look for `ai_response` with `outcome=error` and inspect `errorCode`. A chat stream can carry an SSE error even when the HTTP status is 200.
 - If `ai_client_misconfigured` appears, confirm `BLAND_AI_MODE` is `workers-ai` in production and that the `AI` binding is present in `wrangler.jsonc`.
-- If many users hit `rate_limited`, review whether `RL_AI` (`namespace_id` `101003`, 30/min) is still appropriate or whether a single user is hot.
-- To temporarily disable all AI features in production without a redeploy, push `BLAND_AI_MODE=mock` is _not_ acceptable in production (the mock backend is for E2E only). The current escape hatch is to roll the deployment back to a build before AI features.
+- For HTTP 429, check `rate_limit_exceeded` events with `binding=RL_AI`. The rate limiter runs before the AI handler.
+- There is no runtime switch to disable AI. Use a forward fix or a schema-compatible rollback. Pre-AI builds require the dropped password column. Reserve `mock` for tests.
 
 ### Queue delivery incident
 
-Current state:
+The Worker handles four jobs on `bland-tasks`. Check the message `type` on `message_failed` events to identify the affected work.
 
-- Queue failures only affect derived search indexing.
-- Source-of-truth user/workspace/page metadata and document snapshots are stored elsewhere.
+| Job                       | Impact of delayed or lost delivery                                                                   | Signals                                                   |
+| ------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `index-page`              | Search results can be stale or missing.                                                              | `fts_indexed`, `fts_removed`, `fts_retry`                 |
+| `page-projection`         | Public pages may show an older body. A missing page JSON artifact returns 503 on an HTML cache miss. | `sites_projected`, `sites_projection_retry`               |
+| `site-cover`              | Requests for missing or outdated generated cover images can return 503.                              | `site_cover_written`, `site_cover_transform_retry`        |
+| `workspace-sites-cleanup` | Deleted workspaces' artifacts can remain in the `SITES` bucket.                                      | `sites_cleanup_completed`, `sites_cleanup_enqueue_failed` |
+
+Pausing delivery affects all four jobs. Purging discards pending work. Requests for missing Sites artifacts attempt to enqueue a rebuild and return `Retry-After: 5`. After delivery resumes, retry the affected page or cover and check the corresponding job logs.
 
 Useful commands:
 
@@ -416,11 +363,7 @@ npx wrangler queues pause-delivery bland-tasks
 npx wrangler queues resume-delivery bland-tasks
 ```
 
-Be cautious with `purge`; it drops pending derived work.
-
 ## Known Gaps
-
-These are current operational limitations, not bugs in this document:
 
 - No worker-side Sentry integration.
 - No staging Wrangler environment in the repo.
@@ -428,7 +371,7 @@ These are current operational limitations, not bugs in this document:
 - No DLQ configured for `bland-tasks`.
 - No repo-supported bulk search rebuild script.
 - No repo-supported bulk restore/export path for `DocSync` DO-local document storage.
-- Workspace deletion clears D1 rows and `WorkspaceIndexer`, but does not synchronously delete R2 objects or DocSync DO storage.
+- Workspace deletion removes D1 rows, attempts to clear `WorkspaceIndexer`, and queues Sites cleanup. Upload blobs and DocSync snapshots remain in storage.
 - Uploads are Worker-proxied through `PUT /uploads/:id/data`, not direct presigned browser-to-R2 uploads.
 - PWA installability/offline shell work is separate from v1 operator responsibilities.
 - AI first wave (rewrite, generate, summarize, ask-page) is shipped. Second-wave items remain deferred: semantic search / ask-workspace (no Vectorize binding configured), reusable prompt presets, persistent writing instructions, and edge inference. AI rewrite/generate output is text-parsed (paragraphs and bullet lists only); see `AGENTS.md` "Deferred Work" for details.

@@ -1,92 +1,24 @@
-# Page Archive Visibility Contract Plan
+# Page Archive Visibility Contract
 
-Status: implementation-ready plan
-
-Date: 2026-05-25
+**Implemented.** The original plan dates to 2026-05-25. The
+[page routes](../src/worker/routes/pages.ts) and
+[archive tests](../tests/worker/routes/page-archive-visibility.workers.test.ts)
+define the current behavior.
 
 ## Decision
 
-Change page archive from a structural operation into a visibility operation.
+Archiving a page hides it and its active descendants while preserving
+`parent_id` and `position`. Every affected page records the same
+`archive_root_id`. Restoring that root brings back just those pages.
+Descendants archived earlier stay archived until restored separately.
 
-Archiving a page must:
-
-- mark the selected page and its active descendants as archived
-- leave `pages.parent_id` unchanged
-- leave `pages.position` unchanged
-- preserve shares, uploads, published-page rows, DocSync snapshots, and Sites
-  artifacts as recoverable state
-- hide archived rows from active app, shared, search, upload, AI, DocSync, and
-  public Sites surfaces through the existing `archived_at` checks
-
-Restoring a page must:
-
-- clear archive state for the archived operation rooted at that page
-- leave `pages.parent_id` and `pages.position` unchanged
-- restore only rows archived by that archive operation
-- not restore descendants that were already archived before the parent was
-  archived
-
-This replaces the current live behavior where `DELETE /workspaces/:wid/pages/:id`
-archives only the selected row and promotes direct children to workspace roots.
-
-## Current Live Contract
-
-The live tree uses `pages.parent_id`, `pages.position`, and `pages.archived_at`.
-The important current behavior is in:
-
-- `src/worker/routes/pages.ts`
-  - page list filters `archived_at IS NULL`
-  - update/move and page reads use `getPage`, which only returns non-archived
-    rows
-  - delete archives the selected page, then updates direct children to
-    `parent_id = NULL`
-- `src/client/stores/db/workspace-replica.ts`
-  - `archivePage` deletes the archived parent from Dexie and promotes its
-    direct children to roots
-- `src/client/lib/page-archive.ts`
-  - confirmation copy explicitly says direct child pages are promoted
-- `src/worker/lib/page-access.ts`
-  - `getPage` treats archived pages as missing
-- `src/worker/lib/permissions.ts`
-  - page-share inheritance walks only unarchived pages
-- `src/worker/lib/published-pages.ts`
-  - public Sites resolution walks only unarchived pages
-- `src/worker/index.ts`
-  - DocSync WebSocket admission rejects archived pages
-- `src/worker/routes/search.ts` and `src/worker/queues/search-indexer.ts`
-  - search filters or removes archived pages
-- `src/worker/routes/uploads.ts`
-  - page-scoped uploads are concealed when their page is archived
-
-Most subsystems already treat `archived_at` as the visibility boundary. The
-main incompatible behavior is the archive mutation itself and the local replica
-mirror.
+Shares, uploads, publication settings, DocSync snapshots, and Sites artifacts
+survive archive. Restore can make previously published pages public again.
+New DocSync connections are blocked during archive. Existing connections
+can remain open, and [cached public HTML](./sites-cache-performance-research.md)
+can remain visible until the entry expires.
 
 ## Data Contract
-
-Add one nullable column to `pages`:
-
-```sql
-archive_root_id TEXT
-```
-
-Recommended schema source change:
-
-- `src/worker/db/d1/schema.ts`
-  - add `archive_root_id: text("archive_root_id")`
-  - add an index for archive-operation lookups, for example
-    `(workspace_id, archive_root_id, archived_at)`
-  - add a partial index for trash-root listing:
-    `(workspace_id, archived_at) WHERE archived_at IS NOT NULL AND archive_root_id = id`
-
-Recommended shared type change:
-
-- `src/shared/types.ts`
-  - add `archive_root_id: z.string().nullable()` to `Page`
-  - update page creation and restore responses so active rows serialize
-    `archive_root_id: null`
-
-The contract is:
 
 - `archived_at IS NULL` means the page is active.
 - `archived_at IS NOT NULL` means the page is archived and hidden from active
@@ -101,52 +33,30 @@ The contract is:
 - Restoring root `R` clears archive state for descendant rows whose
   `archive_root_id = R`.
 
-This is intentionally smaller than an archive-generations table. It still gives
-restore enough identity to avoid accidentally restoring independently archived
-descendants.
-
-This v1 contract does not try to repair rare concurrent create or move races.
-Normal create and move routes continue to require active parents. Restore remains
-fail-closed when the current tree shape would place restored rows under an
+Create and move require active parents. Restore rejects pages under an
 archived ancestor.
+
+New pages append after all siblings, including archived ones. For existing
+ties the sidebar orders siblings by position, then page ID. If a move has
+no room between positions, the client sends a zero-based insertion index.
+The Worker renumbers the other active siblings and applies the move in one
+D1 batch. Archived positions stay unchanged.
 
 ## Platform Constraints
 
-Cloudflare D1 documents a maximum of 100 bound parameters per query:
-
-- https://developers.cloudflare.com/d1/platform/limits/
-
-Do not implement subtree archive or restore by binding one parameter per page id
-in a large `IN (?, ?, ...)` list. A deeply populated page subtree can exceed the
-limit even though the tree depth is capped.
-
-Use recursive CTEs for subtree selection and update statements so each D1 query
-binds only stable scalar inputs such as `workspaceId`, `pageId`, `archiveRootId`,
-timestamps, and `MAX_TREE_DEPTH - 1`.
-
-Every recursive CTE in this change, including mutation CTEs, must carry a
-`depth` column and stop at `MAX_TREE_DEPTH - 1`. If a helper must chunk work,
-keep each individual query below 100 bound parameters; remember that D1 batch
-limits apply to each statement inside `db.batch()`.
+A wide subtree can exceed [D1's bound parameter limit](https://developers.cloudflare.com/d1/platform/limits/)
+even with a depth cap. The [page-tree helpers](../src/worker/lib/page-tree.ts)
+use recursive CTEs bounded by `MAX_TREE_DEPTH - 1` so the number of
+parameters stays constant as the subtree grows.
 
 ## Migration
 
-Generate a D1 migration from the schema source. Do not hand-edit generated
-Drizzle output unless generation cannot express the required column or index.
-
-Migration requirements:
-
-1. Add nullable `pages.archive_root_id`.
-2. Add `(workspace_id, archive_root_id, archived_at)` for restore, descendant
-   count, and other archive-operation lookups.
-3. Add a partial trash-root index on `(workspace_id, archived_at)` where
-   `archived_at IS NOT NULL AND archive_root_id = id`.
-
-Legacy note:
+[Migration 0006](../drizzle/d1/0006_public_katie_power.sql) added nullable
+`pages.archive_root_id` and indexes for archive operations and archived
+roots. It left previously archived rows unchanged.
 
 - Existing archived pages were archived under the old contract, so their direct
   children may already have been promoted to roots.
-- Do not backfill those rows in the live application migration.
 - Treat legacy rows that have `archived_at IS NOT NULL` and a null
   `archive_root_id` as an operator concern. Operators may choose to make those
   pages restorable as single-page archive roots with a one-off SQL runbook:
@@ -158,11 +68,13 @@ Legacy note:
     AND archive_root_id IS NULL;
   ```
 
-- If operators do not run the backfill, the trash listing should ignore those
-  legacy rows. The restore route should not carry special-case legacy semantics;
-  the normal `archive_root_id !== id` check returns 409 `not_archive_root`.
+- Until backfilled, these rows stay out of the archive listing. Restore
+  returns 409 `not_archive_root`.
 
-## Worker Implementation
+## Historical implementation plan
+
+The following proposal records the reasoning and examples behind the
+implementation. The SQL is illustrative.
 
 ### Shared page-tree helpers
 
@@ -357,9 +269,9 @@ state machine or client-side hidden-descendant model. The client move model can
 remain active-only; the worker may reject the rare move that would exceed
 `MAX_TREE_DEPTH` after restore.
 
-## Client Implementation
+### Client implementation
 
-### API client
+#### API client
 
 Update `src/client/lib/api.ts`:
 
@@ -367,13 +279,7 @@ Update `src/client/lib/api.ts`:
 - add `api.pages.restore(workspaceId, pageId)`
 - add `api.pages.archived(workspaceId)` for the trash bin route
 
-### Local replica
-
-Replace the current `replicaCommands.archivePage` behavior.
-
-Do not promote children locally.
-
-Recommended minimal client behavior:
+#### Local replica
 
 - add `replicaCommands.removePages(workspaceId, pageIds)`
 - after archive succeeds, remove every returned archived id from
@@ -384,22 +290,20 @@ This keeps archived pages out of canonical offline page loading. Trash should
 come from the dedicated archived-pages API, not from the normal workspace
 replica.
 
-### Sidebar archive action
+#### Sidebar archive action
 
 Update `src/client/components/sidebar/page-tree-item.tsx`:
 
 - compute active descendant ids from the current tree index, not just direct
   child count
-- use the new confirm copy:
-  - no descendants: `"Title" will be moved to trash.`
-  - descendants: `"Title" and N subpages will be moved to trash.`
+- show how many subpages will be archived in the confirmation
 - call `api.pages.delete`
 - remove all returned ids from the local replica
 - navigate away if the current route page id is one of the archived ids
 
 Update `src/client/lib/page-archive.ts` accordingly.
 
-### Trash restore UI
+#### Archive restore UI
 
 When adding the minimal trash bin UI:
 
@@ -410,9 +314,9 @@ When adding the minimal trash bin UI:
 - if restoring the last visited page, normal root redirect behavior can pick it
   up after replica hydration
 
-## Subsystem Impact
+### Subsystem impact
 
-### Active workspace tree
+#### Active workspace tree
 
 Normal workspace page list already filters archived rows. After this change,
 archiving a parent removes the parent and all active descendants from the
@@ -422,7 +326,7 @@ Normal create and move routes continue to require active parents. This v1 does
 not add a repair pass for rare concurrent races that could leave an active row
 under an archived parent.
 
-### Permissions and shares
+#### Permissions and shares
 
 Share rows are preserved.
 
@@ -433,14 +337,14 @@ shares effective again.
 Member-only archive requires a new subtree ownership check. Without it, a member
 who owns a parent could hide child pages created by someone else.
 
-### Uploads
+#### Uploads
 
 Page-scoped uploads are preserved. `GET /uploads/:id` already calls `getPage`,
 so uploads linked to archived pages remain concealed until restore.
 
 Workspace-scoped uploads are unaffected.
 
-### Search
+#### Search
 
 The archive route must enqueue every archived page id, not only the root.
 
@@ -450,7 +354,7 @@ The restore route must enqueue every restored page id so the
 Search route post-filtering remains correct because it filters D1 rows with
 `archived_at`.
 
-### Sites
+#### Sites
 
 Published-page rows and site settings are preserved.
 
@@ -466,28 +370,26 @@ Archive and restore should bump the workspace site revision once. Existing
 request-keyed Cache API entries may remain public until their bounded TTL, which
 is already the documented Sites behavior for archive/unpublish-like changes.
 
-### Page mentions
+#### Page mentions
 
 Archived mentioned pages collapse to restricted entries today. Restore makes
 mention metadata resolvable again. No schema change is needed beyond the shared
 `Page` type.
 
-### AI
+#### AI
 
 AI gates through `getPage` and page access. Archived pages remain unavailable.
 No separate AI change is required.
 
-### DocSync
+#### DocSync
 
 New DocSync connections are rejected for archived pages by WebSocket admission
 and snapshot routes.
 
-Existing open DocSync sessions are not currently revoked when a page is
-archived. This is existing behavior, not introduced by the contract change.
-Do not block this simpler archive contract on session revocation, but keep tests
-grounded in new requests after archive, not already-open sockets.
+Already-open sessions can stay connected. Admission tests must use new
+requests after archive.
 
-### D1 and Durable Objects
+#### D1 and Durable Objects
 
 D1 remains authoritative for page metadata, archive visibility, and tree shape.
 DocSync Durable Objects remain authoritative for document content snapshots.
@@ -573,9 +475,7 @@ Expected:
 - if a route precondition is no longer true, return the normal 404, 403, or 409
   response for that state
 
-## Tests
-
-Add or update focused tests for the changed contract.
+## Test cases
 
 Worker tests:
 
@@ -603,34 +503,6 @@ Client tests:
 - active route navigates away when the current page is any archived descendant
 - restore upserts returned pages
 - page tree and move dialog continue to ignore archived rows
-
-Recommended command set after implementation:
-
-```sh
-npm run typecheck
-npm run lint
-npm run test:worker
-npm run test:client
-```
-
-Run `npm run build` as well if route wiring, generated migration imports, or
-bundling behavior changes.
-
-## Implementation Order
-
-1. Add the schema column, shared type field, and D1 migration with no legacy
-   backfill.
-2. Add worker page-tree helpers for full descendant and archived-ancestor
-   lookups.
-3. Change archive route to subtree visibility update and return archived ids.
-4. Add restore route.
-5. Add archived-roots list route for trash.
-6. Update move validation to include archived descendants.
-7. Update API client and local replica commands.
-8. Update sidebar archive copy and navigation behavior.
-9. Add the minimal trash restore UI.
-10. Add focused worker and client tests.
-11. Run validation commands.
 
 ## Non-goals
 
