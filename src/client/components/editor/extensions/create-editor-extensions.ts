@@ -1,6 +1,5 @@
 import type { AnyExtension } from "@tiptap/core";
 import Typography from "@tiptap/extension-typography";
-import CharacterCount from "@tiptap/extension-character-count";
 import { StarterKit } from "@tiptap/starter-kit";
 import { TextStyle, Color, BackgroundColor } from "@tiptap/extension-text-style";
 import { TextAlign } from "@tiptap/extension-text-align";
@@ -11,7 +10,6 @@ import { TaskItem } from "@tiptap/extension-task-item";
 import { FileHandler } from "@tiptap/extension-file-handler";
 import type * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
-import { countCharacters, countWords } from "@/shared/editor/schema";
 import type { ResolveIdentity } from "@/client/lib/presence-identity";
 import { createCollaborationCaret } from "./collaboration-caret";
 import { ShareAwareImage } from "./image/node";
@@ -86,10 +84,6 @@ export function createEditorExtensions(opts: CreateEditorExtensionsOpts): AnyExt
       threeQuarters: false,
     }),
     EditorEmoji,
-    CharacterCount.configure({
-      textCounter: countCharacters,
-      wordCounter: countWords,
-    }),
     TextStyle,
     Color,
     BackgroundColor,

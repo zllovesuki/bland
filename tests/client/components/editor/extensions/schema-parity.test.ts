@@ -1,22 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { getSchema, type AnyExtension, type Extensions } from "@tiptap/core";
-import CharacterCount from "@tiptap/extension-character-count";
-import { TaskItem } from "@tiptap/extension-task-item";
-import { TaskList } from "@tiptap/extension-task-list";
-import { TextAlign } from "@tiptap/extension-text-align";
-import { BackgroundColor, Color, TextStyle } from "@tiptap/extension-text-style";
-import Typography from "@tiptap/extension-typography";
-import { StarterKit } from "@tiptap/starter-kit";
+import { afterAll, describe, expect, it } from "vitest";
+import { getSchema } from "@tiptap/core";
 import type { Schema } from "@tiptap/pm/model";
-import { countCharacters, countWords, createHeadlessEditorExtensions } from "@/shared/editor/schema";
-import { CalloutExtension } from "@/client/components/editor/extensions/callout";
-import { HighlightedCodeBlock } from "@/client/components/editor/extensions/code-block/extension";
-import { DetailsBlockExtensions } from "@/client/components/editor/extensions/details-block";
-import { EditorEmoji } from "@/client/components/editor/extensions/emoji";
-import { ShareAwareImage } from "@/client/components/editor/extensions/image/node";
-import { PageMentionNode } from "@/client/components/editor/extensions/page-mention/node";
-import { createTableExtensions } from "@/client/components/editor/extensions/table-extensions";
-import { TopLevelBlockIdentity } from "@/client/components/editor/extensions/top-level-block-identity";
+import { Awareness } from "y-protocols/awareness";
+import * as Y from "yjs";
+import { YJS_DOCUMENT_STORE } from "@/shared/constants";
+import { collectEditorTextMetrics, createHeadlessEditorExtensions } from "@/shared/editor/schema";
+import { createEditorExtensions } from "@/client/components/editor/extensions/create-editor-extensions";
+import { deriveEditorAffordance } from "@/client/lib/affordance/editor";
 
 const CUSTOM_NODE_NAMES = [
   "callout",
@@ -33,65 +23,6 @@ const CUSTOM_NODE_NAMES = [
 ] as const;
 
 const MARK_NAMES = ["bold", "italic", "strike", "code", "link", "textStyle"] as const;
-
-function createClientSchemaExtensions(): Extensions {
-  return [
-    StarterKit.configure({
-      undoRedo: false,
-      dropcursor: false,
-      link: { openOnClick: false, autolink: true },
-      codeBlock: false,
-    }),
-    Typography.configure({
-      emDash: false,
-      openDoubleQuote: false,
-      closeDoubleQuote: false,
-      openSingleQuote: false,
-      closeSingleQuote: false,
-      leftArrow: false,
-      rightArrow: false,
-      copyright: false,
-      trademark: false,
-      servicemark: false,
-      registeredTrademark: false,
-      oneHalf: false,
-      plusMinus: false,
-      notEqual: false,
-      laquo: false,
-      raquo: false,
-      multiplication: false,
-      superscriptTwo: false,
-      superscriptThree: false,
-      oneQuarter: false,
-      threeQuarters: false,
-    }),
-    EditorEmoji,
-    CharacterCount.configure({
-      textCounter: countCharacters,
-      wordCounter: countWords,
-    }),
-    TextStyle,
-    Color,
-    BackgroundColor,
-    TextAlign.configure({ types: ["heading", "paragraph"] }),
-    ...DetailsBlockExtensions,
-    CalloutExtension,
-    HighlightedCodeBlock.configure({
-      defaultLanguage: "text",
-      enableTabIndentation: true,
-    }),
-    TopLevelBlockIdentity,
-    ShareAwareImage.configure({
-      inline: false,
-      allowBase64: false,
-      getRuntime: () => ({ workspaceId: undefined, pageId: "", shareToken: undefined }),
-    }),
-    TaskList,
-    TaskItem.configure({ nested: true }),
-    PageMentionNode,
-    ...createTableExtensions(),
-  ] as AnyExtension[];
-}
 
 function summarizeNode(schema: Schema, name: string) {
   const type = schema.nodes[name];
@@ -142,8 +73,28 @@ function inlineToDomSpec(schema: Schema, content: Record<string, unknown>) {
 }
 
 describe("headless editor schema parity", () => {
+  const doc = new Y.Doc();
+  afterAll(() => doc.destroy());
+
   const headlessSchema = getSchema(createHeadlessEditorExtensions());
-  const clientSchema = getSchema(createClientSchemaExtensions());
+  const clientSchema = getSchema(
+    createEditorExtensions({
+      fragment: doc.getXmlFragment(YJS_DOCUMENT_STORE),
+      provider: { awareness: new Awareness(doc) },
+      user: { userId: "user-1" },
+      resolveIdentity: () => ({ name: "Editor", avatar_url: null }),
+      getRuntime: () => ({ workspaceId: "ws-1", pageId: "page-1", shareToken: undefined }),
+      getAffordance: () =>
+        deriveEditorAffordance({
+          surface: "canonical",
+          pageAccess: "edit",
+          workspaceId: "ws-1",
+          online: true,
+          workspaceRole: "member",
+        }),
+      getPageMentionCandidates: () => [],
+    }),
+  );
 
   it("keeps custom schema node specs aligned with the client adapters", () => {
     for (const name of CUSTOM_NODE_NAMES) {
@@ -154,6 +105,27 @@ describe("headless editor schema parity", () => {
   it("keeps shared marks aligned with the client adapters", () => {
     for (const name of MARK_NAMES) {
       expect(summarizeMark(headlessSchema, name)).toEqual(summarizeMark(clientSchema, name));
+    }
+  });
+
+  it("counts Unicode text, hard breaks and mentions consistently in the editor and Sites", () => {
+    const content = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "a😀" },
+            { type: "hardBreak" },
+            { type: "text", text: "line" },
+            { type: "pageMention", attrs: { pageId: "page-2" } },
+            { type: "text", text: "two" },
+          ],
+        },
+      ],
+    };
+    for (const schema of [clientSchema, headlessSchema]) {
+      expect(collectEditorTextMetrics(schema.nodeFromJSON(content))).toEqual({ words: 3, characters: 11 });
     }
   });
 

@@ -57,7 +57,6 @@
     "@tanstack/react-query": "^5.102.8",
     "@tanstack/react-router": "^1.170.34",
     "@tiptap/core": "3.31.3",
-    "@tiptap/extension-character-count": "3.31.3",
     "@tiptap/extension-code-block": "3.31.3",
     "@tiptap/extension-collaboration": "3.31.3",
     "@tiptap/extension-collaboration-caret": "3.31.3",

@@ -11,7 +11,7 @@ function metricsFor(content: JSONContent) {
 }
 
 describe("shared editor metrics", () => {
-  it("matches Tiptap CharacterCount text extraction for block text", () => {
+  it("separates words across blocks without counting block boundaries as characters", () => {
     expect(
       metricsFor({
         type: "doc",

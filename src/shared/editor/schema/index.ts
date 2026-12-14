@@ -1,5 +1,4 @@
 import type { AnyExtension } from "@tiptap/core";
-import CharacterCount from "@tiptap/extension-character-count";
 import { TaskItem } from "@tiptap/extension-task-item";
 import { TaskList } from "@tiptap/extension-task-list";
 import { TextAlign } from "@tiptap/extension-text-align";
@@ -11,7 +10,6 @@ import { SharedCodeBlock } from "./code-block";
 import { SharedDetailsBlockExtensions } from "./details";
 import { SharedEmoji } from "./emoji";
 import { SharedImage } from "./image";
-import { countCharacters, countWords } from "./metrics";
 import { SharedPageMentionNode } from "./page-mention";
 import { createSharedTableExtensions } from "./table";
 import { SharedTopLevelBlockAttributes } from "./top-level-blocks";
@@ -50,10 +48,6 @@ export function createHeadlessEditorExtensions(): AnyExtension[] {
       threeQuarters: false,
     }),
     SharedEmoji,
-    CharacterCount.configure({
-      textCounter: countCharacters,
-      wordCounter: countWords,
-    }),
     TextStyle,
     Color,
     BackgroundColor,
